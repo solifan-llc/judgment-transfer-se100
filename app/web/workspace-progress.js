@@ -47,9 +47,16 @@ window.JTWorkspaceProgress = (() => {
     }
     const draft = w.draft?.base_version === w.version ? w.draft : null;
     const review = w.requirements_review;
-    const reviewed = Boolean(review && review.goal === w.goal && w.sources.length === Object.keys(review.source_hashes || {}).length &&
+    const reviewed = Boolean(window.JTReviewJobs.currentPolicy(review) && review.goal === w.goal && w.sources.length === Object.keys(review.source_hashes || {}).length &&
       w.sources.every(source => review.source_hashes?.[source.source_id] === source.version_hash));
     const hasDraft = draft && w.sources.every(source => draft.domain?.source_hashes?.[source.source_id] === source.version_hash);
+    if (hasDraft && draft.requires_review_regeneration) {
+      return reviewed ?
+        phase(1,label('Rebuild the conditions using the latest review.', '最新の整理結果から判断条件案を作り直してください。'),
+          label('Prepare conditions again', '判断条件案を作り直す'),'prepare-test','sources','attention') :
+        phase(0,label('The draft used a previous review. Review the materials again.', '旧版の整理結果を使った案です。現在の資料で再整理してください。'),
+          label('Review materials again', '資料を再整理する'),'analyse','sources','attention');
+    }
     if (draft?.condition_review_issues?.length)
       return phase(1,label('Some proposed conditions need correction', '原文を確認して修正する判断条件があります'),
         label('Review the flagged conditions','該当する判断条件を確認する'),'edit-flagged-conditions','sources','attention');

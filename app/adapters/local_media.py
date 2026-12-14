@@ -239,6 +239,9 @@ def read_media(source, blobs):
     packed = source.get('local_media')
     if not packed:
         return {'passages': {}, 'visual': {}}
+    from storage.repository import read_original
+
+    read_original(blobs, source)
     try:
         payload = blobs.get(packed['blob_id'])
         if digest(payload) != packed['digest']:

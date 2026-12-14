@@ -175,6 +175,7 @@
         <li><h3>{{ heading }}</h3>{% for paragraph in paragraphs %}<p>{{ paragraph }}</p>{% endfor %}</li>
         {% endfor %}
       </ol>
+      {% if not item.pdf_kit %}
       <h2 id="new-cases">{{ ui.new_cases }}</h2>
       <p>{{ ui.new_cases_note }}</p>
       {% include 'jt_kit_cases.html' %}
@@ -182,16 +183,24 @@
         <summary>{{ ui.reveal_expected }}</summary>
         {% include 'jt_kit_answers.html' %}
       </details>
+      {% endif %}
     </div>
     <aside class="help-side">
       <h2>{{ ui.files }}</h2>
       {% for folder, label in [('procedure', ui.procedure), ('cases', ui.cases), ('explanation', ui.explanation)] %}
+      {% set docs = item.documents.items() | selectattr('1.group', 'equalto', folder) | list %}
+      {% if docs %}
       <h3>{{ label }}</h3>
       <ul>
-      {% for key, doc in item.documents.items() if doc.group == folder %}
+      {% for key, doc in docs %}
+        {% if item.pdf_kit %}
+        <li><a href="{{ url_for('help_kit_file', kit=kit, key=key, lang=lang, preview=1) }}" target="_blank" rel="noopener">{{ doc.label }} <span class="help-type">PDF</span></a></li>
+        {% else %}
         <li><a href="{{ url_for('help_kit_file', kit=kit, key=key, lang=lang) }}" download>{{ doc.label }} <span class="help-type">TXT</span></a></li>
+        {% endif %}
       {% endfor %}
       </ul>
+      {% endif %}
       {% endfor %}
       <p>{{ ui.keep_separate }}</p>
       <p><a href="{{ url_for('help_center', topic='troubleshooting', lang=lang, **origin_query) }}">{{ ui.troubleshooting }}</a></p>

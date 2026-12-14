@@ -1,61 +1,79 @@
-# ThinkEdge SE100版のアーキテクチャ
+# Judgment Transfer のシステム構成
 
-[日本語ガイド](README_ja.md) · [English](ARCHITECTURE.md) · [検証結果](VERIFICATION_ja.md)
+**Lenovo ThinkEdge SE100 版　｜　1.0.98-se100.54**
 
-**Judgment Transfer `1.0.98-se100.40`**。SE100のCPUが原本を読み取り、根拠を添えて判断条件を提案します。担当者が確認した案件情報と、責任者が承認した条件の版を受け取ると、JTのルールエンジンが処理先または保留を決めます。
+[日本語ガイド](README_ja.md) · [English](ARCHITECTURE.md) · [開発者向けQ&A](FAQ_ja.md) · [検証結果](VERIFICATION_ja.md)
 
-## 配置と通信
+業務の手順書と担当者の説明から、どこまで判断条件を明文化できるかを確かめます。**機内AIが根拠の候補を選び、Judgment Transfer が原文と照合します。** 責任者が承認した条件を案件に適用する段階では、ルールエンジンが次の対応を提案するか、確認のために保留します。
+
+## 社内ネットワークでの構成
 
 ```mermaid
 flowchart TB
-    B["Windowsブラウザ"] -->|"127.0.0.1:8090"| C["Windows OpenSSH"]
+    PC["担当者・責任者のブラウザー"]
     subgraph HOST["Lenovo ThinkEdge SE100"]
-        H["ホストのSSHサーバー"]
-        subgraph UNIT["JTサービス · systemdの専用ネットワーク名前空間"]
-            W["Gunicorn / Flask"] -->|"原本を読む"| R["OpenVINO（CPU）・OCR・音声認識"]
-            W -->|"承認済み条件・確定した案件情報"| E["ルールエンジン"]
+        SSH["SSH サーバー"]
+        subgraph JT["Judgment Transfer"]
+            WEB["Web アプリケーション　Gunicorn / Flask"]
+            AI["機内推論　OpenVINO GenAI"]
+            CHECK["原文照合・確認事項の作成"]
+            RULE["承認済みルールの評価"]
         end
-        D[("原本・業務の版・判定履歴")]
-        H -->|"Unixソケット"| W
-        W <-->|"保存と参照"| D
+        DATA[("原本・条件の版・承認と判定の履歴")]
     end
-    C -->|"ローカルネットワーク上のSSH"| H
-    classDef client fill:#F8F9FB,color:#244E95,stroke:#244E95
-    classDef service fill:#F8FAFC,color:#406783,stroke:#406783
-    classDef data fill:#FBFAF8,color:#956B24,stroke:#956B24
-    class B,C client
-    class H,W,R,E service
-    class D data
+    PC <-->|"社内 LAN / SSH トンネル"| SSH
+    SSH <-->|"Unix ソケット"| WEB
+    WEB -->|"資料の整理・条件案"| AI
+    AI -->|"候補"| CHECK
+    WEB -->|"原本と担当者の補足"| CHECK
+    WEB -->|"承認済みの条件と案件情報"| RULE
+    CHECK --> DATA
+    RULE --> DATA
+    DATA -->|"履歴・根拠の参照"| WEB
+    classDef client fill:#F8F9FB,color:#2E426B,stroke:#2E426B
+    classDef service fill:#F8F9FB,color:#244E95,stroke:#244E95
+    classDef inference fill:#F9F8FB,color:#5D4A8A,stroke:#5D4A8A
+    classDef storage fill:#FBFAF8,color:#956B24,stroke:#956B24
+    class PC,SSH client
+    class WEB,CHECK,RULE service
+    class AI inference
+    class DATA storage
 ```
 
-Windowsの接続先はSE100のSSHサーバーです。そこから `/run/jt-se100-workspace/jt.sock` を通じてJTに届きます。systemdはJTサービスに `PrivateNetwork=yes` を適用し、起動時にJTから見えるインターフェースが `lo` だけであることを確認します。モデルと依存パッケージを事前に用意すれば、運用時に必要な通信はWindowsとSE100の間で完結します。[Windows接続](Open-SE100-JT.cmd) · [サービス定義](install-se100-service.sh) · [起動処理](launch-workspace.sh)
+標準構成では、Windows 端末から社内 LAN 経由で SE100 に接続します。SSH サーバーから Web アプリケーションには、機内の Unix ソケットを通じて要求を渡します。systemd はアプリケーションのネットワークを分離し、起動時にループバック以外のインターフェースがないことを確認します。
 
-## 原本をどう読むか
+モデルと依存パッケージを事前に配置すると、資料の解析、推論、ルール判定、記録の保存を SE100 内で実行できます。端末側では利用者が原本や結果を閲覧します。[導入のご相談](README-SE100-Application-JA.md) · [操作ガイド](README-SE100-Workspace-JA.md)
 
-| 資料と取り込み上限（1ファイル） | SE100での処理 | 照合先 |
+## 資料から質問が生まれるまで
+
+| 段階 | 処理と確認箇所 |
+| --- | --- |
+| 1．原本を読む | テキストは行、文字を抽出できる PDF はページ、画像は原画像、録画は該当時間に戻れるようにします。画像や録画の画面には OCR、録画の発話には音声認識を使います。[資料の読み取り](app/adapters/evidence.py) · [画像・録画](app/adapters/local_media.py) |
+| 2．根拠の候補を選ぶ | 通常の初回整理では、OpenVINO GenAI が **Qwen2.5-7B-Instruct INT4** を CPU 上で実行します。モデルは、業務の範囲、必要な情報、手順、判断条件、例外対応、完了条件の6観点について、該当箇所の番号を返します。根拠を見つけられない観点には「該当なし」を返します。[機内推論](app/adapters/local_ov.py) |
+| 3．原文を照合する | アプリケーションが原本の版、参照位置、引用を照合します。確認できない記述は判断の根拠から外します。[参照位置の解決](app/adapters/source_locations.py) · [整理結果の検証](app/requirements_review.py) |
+| 4．担当者に尋ねる | アプリケーションが、手順書に明記された要件と案件資料を照らし合わせ、対応する確認ルールで不足や矛盾を検出したときに質問を組み立てます。担当者が補足した説明も、次の整理に使う資料として保存します。[質問の作成](app/review_questions.py) |
+
+### 例　同じ宿泊費でも照合する行が変わる理由
+
+出張経費のデモでは、2件とも宿泊料は **18,600円** で「全額精算済」です。機内AIに照会すると、モデルは宿泊精算明細から本人カード支払額と決済完了の有無を読み取ります。アプリケーションはその値を明細の指定行と案件情報の両方に照らし、元の手順を適用して、該当する行を確定します。
+
+| 申請者 | 本人の支払いを裏付ける記載 | 元の手順による次の対応 |
 | --- | --- | --- |
-| UTF-8のTXT、1 MiB | 原文を行に分ける | 原本の行 |
-| 文字を選択できるPDF、1〜100ページ・5 MiB | pypdfでページの文字を抽出する。スキャンだけのページはPNG・JPEGとして取り込める | ページ |
-| PNG・JPEG、2 MiB・1,600万画素 | Tesseractで日本語・英語の文字を認識する。視覚言語モデルを配置した場合はQwen2.5-VLが図や強調箇所の説明を補う | 原画像 |
-| 映像付きMP4、60秒・10 MiB | FFmpegで画面と音声を取り出す。画面の文字はOCR、発話はWhisperで読み取る | 原動画の開始・終了秒 |
+| 麗 登さん | 本人名義、18,600円、決済完了 | 手順書6行目に従い、本人宛ての領収書の扱いを経費担当者に確認 |
+| 永 愛さん | 本人名義、支払額、決済状況の記載なし | 手順書4行目に従い、申請者に支払明細の追加を依頼 |
 
-録画では3秒ごとの画面に加え、毎秒4回の変化検出から最大12画面を追加します。視覚言語モデルによる説明は最大3画面です。短い例外表示を拾える設計で、記録した時刻から原映像を再生して確かめられます。案件の読み取り1回の上限は根拠11,000文字・220箇所です。[入力形式](app/adapters/evidence.py) · [画面抽出・OCR・音声認識](app/adapters/local_media.py) · [推論と根拠の上限](app/adapters/local_ov.py)
+本人宛てでも受け付けられる条件を担当者が補足し、責任者が承認すると、麗さんの申請だけが上長承認待ちに変わります。経費精算の可否は、引き続き上長が判断します。
 
-## 承認から判定まで
+[明細の照合と手順書の行の特定](app/domestic_question.py) · [出張経費の判定](app/domestic_expense.py)
 
-1. **候補を作る。** 項目名と値を原文から直接取り出せる場合は、その記載を使います。言語モデルを使う処理では、OpenVINO GenAIのQwen2.5-7B-Instruct INT4がCPU上で構造化された候補を返します。JTは出力形式を検査し、原本の版と参照位置を照合します。視覚言語モデルが生成した説明は画像の解釈として扱います。[読み取り](app/adapters/local_ov.py) · [根拠の照合](app/adapters/source_locations.py)
-2. **案件情報と条件を人が確定する。** 1案件で照合できる原本は10ファイルまでです。案件の値が食い違えば担当者が原本を照合します。手順書と録画で同じ条件への対応が食い違う場合は自動の条件案作成を止め、採用する条件を人が選びます。責任者の承認は対象の提案と資料の版に結び付きます。[案件の確定](app/case_intake.py) · [承認](app/responsible_approval.py) · [資料間の矛盾を扱う検証](verify-source-conflict.py)
-3. **承認済みの版を適用する。** エンジンは確認済みの値と開始時点の状態を使い、承認済みの条件を優先順に評価します。評価中の優先度で必要な値が不明、または該当する処理先が競合すれば保留します。判定には適用したルールと根拠を記録します。この段階のモデル呼び出しは0回です。[承認済み条件の実行](app/approved_execution.py) · [条件評価](app/core/models.py)
+## 条件の承認と案件への適用
 
-### 国内出張デモで手順書の行が決まるまで
+- **条件案の確認**　機内AIは情報の抽出や判断条件の案づくりにも使います。明示された項目名と値を直接読み取れる場合は、アプリケーションが原文から取得します。担当者は案と原本を照らし、責任者は対象の案と資料の版を確認して承認します。[承認処理](app/responsible_approval.py)
+- **承認済み条件の実行**　ルールエンジンは、確定した案件情報と開始時点の状態を使って条件を優先順に評価します。必要な値が不明な場合や、同じ優先度で対応が競合する場合は保留します。この判定に言語モデルは使いません。[条件の実行](app/approved_execution.py) · [評価ロジック](app/core/models.py)
+- **2種類の原本の照合**　すべての対象項目の一致を求める単一の承認済みルールに対応します。書類の有無、対象案件との対応、原本の有効性、項目の一致を分けて確認します。例えば、番号が一致しても、取消処理が完了していると判定した原本では回付を提案しません。[照合対象](app/original_bindings.py) · [有効性の確認](app/review_validity.py) · [照合履歴](app/original_cases.py)
 
-1. OpenVINOが麗 登さんと永 愛さんの宿泊精算明細を読み、本人カード支払額と決済完了の有無を返します。記載がない金額は空値になります。
-2. JTはそれぞれの値を明細の指定行と確認済みの案件情報に照らします。一致した案件に元の手順を適用し、麗さんには手順書6行目、永さんには4行目を、引用と原本の版とともに返します。[原文照合と該当行の特定](app/domestic_question.py) · [経費デモの条件評価](app/domestic_expense.py)
+## 保存と再確認
 
-担当者の音声入力はWhisper Base（whisper.cpp）が文字に起こします。担当者が入力文を確認してから説明を追加します。[音声入力](app/local_voice.py)
+原本と判定記録を SE100 に保存します。起動時に登録済みの原本と処理済みメディアを全件照合し、稼働中は業務データの保存前や稼働状態の確認時に新規・変更分を再検証します。台帳や原本の不整合を検出すると、新たな業務の受付を止めます。[保存先の検証](app/storage/workspace_guard.py)
 
-## 保存と比較
-
-既定の保存先は `~/.local/share/jt-se100-workspace/` です。原本は `blobs/` に、業務の版、入力途中の案件、承認・判定の記録は `state.json` に保存します。状態更新はファイルロックとアトミックな置換を使います。過去の判定は当時の原本を参照し、現行資料を差し替えた際は新しい版で再承認します。[保存処理](app/storage/repository.py) · [案件の保存・再開](app/case_read_jobs.py) · [資料差し替えの検証](verify-source-revision.py)
-
-承認前後の比較では、案件、入力データ、実行条件、参照した資料の版の整合性を確認します。「Samの保留の理由は」「Samの申請額はいくらですか？」は保存記録から直接答えられます。実機での応答時間はそれぞれ94ミリ秒、91ミリ秒でした。これは比較画面へのサービス応答の実測値で、新しい原本をモデルが読むときの時間は別です。[比較条件](app/comparison.py) · [質問への応答](app/comparison_answer.py) · [検証結果](VERIFICATION_ja.md)
+手順書を差し替えた場合は、新たな版で条件を再承認します。以前の判定では当時の版と原本を参照できます。保存済みの比較記録から申請額や保留理由を直接特定できる照会は、言語モデルを呼ばずに回答します。[比較](app/comparison.py) · [記録の照会](app/comparison_answer.py)

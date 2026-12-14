@@ -21,7 +21,7 @@ from adapters.source_locations import SourceLocations
 from adapters.starter_workflow import initial_draft, source_review, supplemental_rules
 from core.models import JTError, digest, scalar_ok, validate_domain
 from request_language import language
-from review_grounding import quoted_action_conflicts, require_agreeing_actions, written_outcome
+from review_grounding import require_agreeing_actions, written_outcome
 
 MODEL = 'OpenVINO Qwen2.5-7B INT4 (CPU)'
 LIMIT = 11000
@@ -687,10 +687,10 @@ class LocalModel:
 
 
 class Evidence:
-    def __init__(self, sources, blobs, *, sectional=False):
+    def __init__(self, sources, blobs, *, sectional=False, layout_pdf=False):
         self.entries = []
         self.visual = {}
-        self.resolver = SourceLocations(sources, blobs)
+        self.resolver = SourceLocations(sources, blobs, layout_pdf=layout_pdf)
         for source in sources:
             if source['mime'] not in ('text/plain', 'application/pdf') and not source.get('local_media'):
                 raise JTError('EDGE_TEXT_ONLY', 'SE100 accepts selectable-text PDF and UTF-8 text. / 文字を選択できるPDFまたはUTF-8のテキストを使用してください。', 415)
@@ -798,77 +798,52 @@ class OpenVINOAdapter(LiveAdapter):
         return failure
 
     def review(self, payload, sources, checkpoint=None):
+        from adapters.local_draft import Scope, groups
         from requirements_review import ASPECTS
+
         starter = source_review(sources)
         if starter is not None:
             return starter, self.starter_trace('extract', starter)
-        evidence = Evidence(sources, self.blobs, sectional=True)
-        aspects = list(ASPECTS)
-        shape = obj(c={'type':'array', 'items':{'type':'integer','minimum':0,'maximum':len(evidence.entries)},
-                       'minItems':6,'maxItems':6},
-                    q=array(obj(a={'type':'integer','minimum':1,'maximum':6}, s=array(REF, 3), t=STRING), 3))
+        evidence = Evidence(sources, self.blobs, sectional=True, layout_pdf=True)
+        checks = [{'aspect': aspect, 'status': 'needs_clarification', 'source_refs': []} for aspect in ASPECTS]
+        if not evidence.entries:
+            result = {'checks': checks, 'questions': []}
+            trace = self.starter_trace('extract', result)
+            trace['settings']['method'] = 'unreadable_source_review'
+            self.repo.put('traces', trace['trace_id'], trace)
+            return result, trace
+
+        shape = obj(c={'type': 'array', 'items': {'type': 'integer', 'minimum': 0, 'maximum': len(evidence.entries)},
+                       'minItems': 6, 'maxItems': 6})
         instruction = (
             f'Goal: {payload["goal"]}.\n'
             'c: six integers, one evidence number or 0 for unknown, in order: '
             '1 scope, 2 required facts, 3 action sequence, 4 decision conditions, 5 exceptions or escalation, 6 completion. '
-            'Use 0 whenever source text does not establish the aspect. Do not resolve conflicting statements. '
-            'q: up to three specific unanswered questions that change the action. Each has a=aspect number 1–6, '
-            's=evidence numbers (empty if absent), t=one concrete question. '
-            'Ask about a missing branch or an unresolved contradiction. Do not ask for an answer already in the text.'
+            'Select the passage that explicitly addresses that topic. Use 0 for an unsupported topic. '
+            'Keep the applicability of a condition, a monthly rate and an individual invoice separate. '
+            'Do not resolve conflicting statements or generate questions.'
         )
-        if evidence.exceeds_single_request:
-            from adapters.local_draft import Scope, groups
-            ranges = list(groups(evidence, characters=7000, passages=130))
-        else:
-            from adapters.local_draft import Scope
-            ranges = [(0, len(evidence.entries))]
-        checks = [{'aspect':aspect, 'status':'needs_clarification', 'source_refs':[]} for aspect in aspects]
-        questions, collected = [], []
+        ranges = (list(groups(evidence, characters=7000, passages=130)) if evidence.exceeds_single_request
+                  else [(0, len(evidence.entries))])
+        collected = []
         for index, (first, last) in enumerate(ranges):
             def generate():
                 prompt = instruction + f' Passage numbers in this section run from {first+1} to {last}.'
-                raw, trace = self.generate('extract', prompt, shape, Scope(evidence, first, last), 320)
-                if any(n and not first < n <= last for n in raw['c']) or any(
-                    not first < n <= last for item in raw['q'] for n in item['s']
-                ):
+                raw, trace = self.generate('extract', prompt, shape, Scope(evidence, first, last), 140)
+                if any(n and not first < n <= last for n in raw['c']):
                     raise self.invalid(trace)
                 return raw, trace
+
             raw, trace = checkpoint(index, len(ranges), generate) if checkpoint else generate()
             collected.append(trace['trace_id'])
             for check, number in zip(checks, raw['c']):
                 if number and not check['source_refs']:
                     check.update(status='documented', source_refs=[evidence.ref(number, short=True)])
-            for item in raw['q']:
-                if not any(q['question'] == item['t'][:250] for q in questions):
-                    questions.append({'aspect':aspects[item['a']-1], 'question':item['t'][:250],
-                                      'why_needed':('この条件により案件の対応が変わるためです。' if language()=='ja'
-                                                    else 'The answer determines how the case should proceed.'),
-                                      'source_refs':[evidence.ref(n, short=True) for n in item['s']]})
-        try:
-            if len(collected) > 1:
-                trace = self.starter_trace('extract', {'sections':len(collected),'trace_ids':collected})
-                trace['settings']['method'] = 'sectional_review'
-                self.repo.put('traces', trace['trace_id'], trace)
-            conflicts = []
-            ja = language() == 'ja'
-            for condition, (first, second), refs in quoted_action_conflicts(evidence.resolver)[:5]:
-                conflicts.append({
-                    'aspect': 'decision_conditions',
-                    'question': (f'「{condition}」場合は「{first}」と「{second}」のどちらを適用しますか。'
-                                 if ja else f'When “{condition}”, which action applies, “{first}” or “{second}”?')[:250],
-                    'why_needed': ('同じ条件に対する対応が資料間で異なります。条件を自動で作成する前に、原本を見比べてください。'
-                                   if ja else 'Materials prescribe different actions for the same condition. Compare both original passages.'),
-                    'source_refs': [{k: ref[k] for k in ('source_id', 'locator')} for ref in refs],
-                })
-            if conflicts:
-                checks[aspects.index('decision_conditions')].update(
-                    status='needs_clarification', source_refs=conflicts[0]['source_refs'])
-            if len(collected) > 1:
-                questions = [q for q in questions if q['source_refs'] or
-                             checks[aspects.index(q['aspect'])]['status'] != 'documented']
-            return {'checks':checks,'questions':(conflicts + questions)[:5]}, trace
-        except (ValueError, JTError) as exc:
-            raise self.invalid(trace) from exc
+        if len(collected) > 1:
+            trace = self.starter_trace('extract', {'sections': len(collected), 'trace_ids': collected})
+            trace['settings']['method'] = 'sectional_review'
+            self.repo.put('traces', trace['trace_id'], trace)
+        return {'checks': checks, 'questions': []}, trace
 
     def direct_read(self, observations, start, method):
         result = {'observations': observations}
@@ -879,10 +854,13 @@ class OpenVINOAdapter(LiveAdapter):
         return result, trace
 
     def read_fields(self, fields, sources, *, observations_limit=60):
-        evidence = Evidence(sources, self.blobs)
+        evidence = Evidence(sources, self.blobs, layout_pdf=True)
         if not 1 <= len(fields) <= observations_limit:
             raise JTError('INVALID_INPUT', 'Provide the approved input fields to read.')
         start = time.monotonic()
+        if any(evidence.resolver.unreadable_pdf_pages()):
+            from adapters.narrative_fields import unresolved_field
+            return self.direct_read([unresolved_field(field) for field in fields], start, 'pdf_layout_needs_review')
         records, row_fields = labeled_case_text(evidence, fields)
         if records is not None:
             return self.direct_read(records, start, 'labeled_case_text')
@@ -979,7 +957,11 @@ class OpenVINOAdapter(LiveAdapter):
 
     def draft_domain(self, goal, domain_id, version, sources, observations, owner, admin, revision=None,
                      rule_feedback=None, checkpoint=None, resume_trace_id=None):
-        evidence = Evidence(sources, self.blobs, sectional=checkpoint is not None)
+        evidence = Evidence(sources, self.blobs, sectional=checkpoint is not None, layout_pdf=True)
+        if any(evidence.resolver.unreadable_pdf_pages()):
+            raise JTError('UNREADABLE_SOURCE',
+                          'Check the PDF page reading order or add a text copy before drafting conditions. / '
+                          '判断条件案を作る前に、PDFの読み取り順を原本で確かめるか、テキスト資料を追加してください。', 422)
         require_agreeing_actions(evidence.resolver)
         if version == 0 and not revision:
             starter = initial_draft(goal, domain_id, sources)

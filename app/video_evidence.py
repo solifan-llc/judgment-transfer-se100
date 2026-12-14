@@ -2,6 +2,7 @@
 import re
 from adapters.evidence import validate_ref
 from core.models import JTError, digest
+from storage.repository import read_original
 
 
 def resolve_source(service, wid, sid, version_hash, record_id, approval_version, ctx):
@@ -38,10 +39,7 @@ def resolve_source(service, wid, sid, version_hash, record_id, approval_version,
 
 
 def read_content(service, source):
-    content = service.blobs.get(source['blob_id'])
-    if digest(content) != source['version_hash']:
-        raise JTError('STALE', 'The source no longer matches its recorded fingerprint.', 409)
-    return content
+    return read_original(service.blobs, source)
 
 
 def read(service, wid, sid, version_hash, locator, record_id=None, approval_version=None, ctx=None):

@@ -23,7 +23,7 @@
       for(const [key,[from,to]] of Object.entries(r.diff))paragraph(holder,key+'　'+from+' → '+to);
       for(const side of sides){
         const result=r.interpretations[side];
-        const who=side==='predecessor'?tr('Predecessor','前任'):tr('Successor','後任');
+        const who=side==='predecessor'?tr('Predecessor','前任担当者'):tr('Successor','後任担当者');
         const pack=context.packs[select.value];
         const code=r.facts.discipline;
         const band=result.band_start==null?'':(code==='SWIM_INDIVIDUAL'?result.band_start+'–'+(result.band_start+4):result.band_start+'+');
@@ -122,10 +122,10 @@
     $('reason-study-title').textContent=tr('Compare two people’s reasons','二人の判断理由を比較する');
     $('reason-pack-label').textContent=tr('Public practice case','公開練習の業務');
     $('reason-practice-label').textContent=tr('Practice evidence and observed decisions','練習時に二人が出した案内と参照資料');
-    $('reason-pre-label').textContent=tr('Predecessor’s original explanation','前任の説明（原文）');
-    $('reason-suc-label').textContent=tr('Successor’s original explanation','後任の説明（原文）');
-    $('read-predecessor').textContent=tr('Read the predecessor’s explanation','前任の理由をSE100のAIで読む');
-    $('read-successor').textContent=tr('Read the successor’s explanation','後任の理由をSE100のAIで読む');
+    $('reason-pre-label').textContent=tr('Predecessor’s original explanation','前任担当者の説明（原文）');
+    $('reason-suc-label').textContent=tr('Successor’s original explanation','後任担当者の説明（原文）');
+    $('read-predecessor').textContent=tr('Read the predecessor’s explanation','前任担当者の理由をSE100のAIで読む');
+    $('read-successor').textContent=tr('Read the successor’s explanation','後任担当者の理由をSE100のAIで読む');
     $('reason-confirm-label').textContent=tr('I checked both quotes and interpretations','二人分の原文と解釈を確認した');
     $('reason-compare').textContent=tr('Find a case where the decisions differ','判断が分かれる案件を調べる');
     select.options[0].textContent=tr('Sports age categories','競技の年齢区分');

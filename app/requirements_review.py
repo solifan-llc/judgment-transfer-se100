@@ -5,7 +5,11 @@ from jsonschema import Draft202012Validator
 from core.models import CONTRACT, JTError, check
 from adapters.source_locations import LOCATION_SCHEMA, LOCATION_INSTRUCTION, SourceLocations
 from review_grounding import (POLICY, SOURCE_MARKER, collect_records, competing_passages, grounds_check,
-                              grounds_observation, mark_conflict, review_summary, scalar_fields, statement_id)
+                              grounds_observation, mark_conflict, review_summary,
+                              scalar_fields, statement_id)
+from review_materials import source_signatures
+from review_questions import review_questions
+from review_validity import valid_snapshot
 from service import now, required
 from request_language import localized
 
@@ -118,19 +122,26 @@ def copy_text(en, ja):
 
 def verified_review(result, resolver):
     """A finding with an invalid reference supplies no material for a decision."""
-    verified = {**result, 'observations': [], 'checks': [], 'questions': []}
+    verified = {**result, 'observations': [], 'checks': [], 'questions': [], 'confirmed_case_evidence': []}
     issues = []
     quote_bytes = 0
     records = collect_records(resolver, result['observations'])
     conflicts = competing_passages(resolver, result['checks'])
-    for section in ('observations', 'checks', 'questions'):
+    unreadable = list(resolver.unreadable_pdf_pages())
+    # The provider selects candidate excerpts. Only the source-backed contract
+    # for this review can produce an operator-facing question.
+    questions, case_evidence, rule_conflicts = review_questions(resolver, validity_info=verified)
+    result = {**result, 'questions': questions, 'confirmed_case_evidence': case_evidence}
+    for section in ('observations', 'checks', 'questions', 'confirmed_case_evidence'):
         for i, item in enumerate(result[section]):
+            if section == 'checks' and item['aspect'] == 'decision_conditions' and rule_conflicts:
+                item = {**item, 'status': 'needs_clarification', 'source_refs': rule_conflicts[0]}
             refs = []
             selected = None
             path = f'{section}[{i}]'
             try:
                 for j, selected in enumerate(item['source_refs']):
-                    ref = resolver.resolve(selected)
+                    ref = resolver.resolve_current(selected)
                     if ref not in refs:
                         refs.append(ref)
                 selected = None
@@ -161,6 +172,8 @@ def verified_review(result, resolver):
                 verified[section].append(current)
                 quote_bytes += item_bytes
     verified['summary'] = review_summary(verified['checks'])
+    verified['unreadable_pdf_pages'] = unreadable
+    verified['rule_conflict'] = bool(rule_conflicts)
     if issues:
         # A generated summary can repeat an omitted finding. Use a factual status instead.
         verified['summary'] = copy_text(
@@ -176,19 +189,20 @@ def review_requirements(service, body, ctx):
     if not sources: raise JTError('SOURCE_REQUIRED', 'Add a file or explanation first.')
     goal = str(body.get('goal') or ws['goal'])[:2000]
     hashes = {s['source_id']: s['version_hash'] for s in sources}
+    signatures = source_signatures(sources)
     payload = {'instruction': localized(
         'Review the supplied materials for the stated job, in any business domain. '
         'Separate source observations from inference. Review exactly the six listed aspects once each. '
         'Identify what the material actually establishes and what remains missing or contradictory. '
         'Documented findings require exact source references. Missing information is not evidence of a negative fact. '
-        + LOCATION_INSTRUCTION + ' Ask at most five specific questions: identify the situation, what the owner must clarify, and why it changes the work. '
-        'Prioritize the questions that prevent a correct decision. Avoid generic checklists, invented company policies, '
+        + LOCATION_INSTRUCTION + ' Return an empty questions array. The application derives follow-up questions from the saved originals. '
+        'Avoid generic checklists, invented company policies, '
         'invented integrations, approvals or claims of automation readiness. If the job cannot yet be represented as a '
         'bounded practice workflow, still provide a useful requirements review. These are review findings, not numerical scores. '
         'Use OBSERVED for explicit content only, INFERRED for interpretation and UNRESOLVED with null for unavailable/conflicting facts. '
         'Keep at most 60 observations. Use at most 8 source references per check or question. '
-        'Character limits: each question 250, each why_needed 350. '
         'Never use hidden cases, expected answers or reference rules.', default='en'), 'goal': goal, 'aspects': list(ASPECTS), 'source_reference_mode': 'locations'}
+    payload['pdf_reading_order'] = 'layout'
     payload['review_observations'] = 'source_selections'
     payload['instruction'] += (
         ' Each check consists only of aspect, status and source_refs. Select the PRIMARY complete passage as the '
@@ -201,13 +215,13 @@ def review_requirements(service, body, ctx):
         'select a passage stating when work must stop, who reviews it, or where to hand it over. '
         'Choose only a passage that establishes the aspect. Cite qualifying passages after the primary one. '
         'Read the other sources for conflicts; when the documents disagree, use needs_clarification with BOTH references '
-        'and ask a neutral question presenting the choices. Use not_provided only for missing material. '
+        'and leave it to the task owner to confirm. Use not_provided only for missing material. '
         'For images/video, identify the exact location for human confirmation. '
         'Do not repeat observations that the six findings already cover. For additional procedure statements, '
         'select status and the original source location only; JT inserts the original wording. Omit source_field '
         'for all narrative procedures. Only for an original explicit key/value record, optionally set '
         'source_field to that exact technical key. JT reads its value. Do not generate field IDs or values. '
-        'Never use a question to assert a policy or assume a decision; ask for the applicable condition.'
+        'Return source selections only; use an empty questions array.'
     )
     from requirements_feedback import apply_feedback, context, record_failure
     source_map = {item['source_id']: item for item in sources}
@@ -228,8 +242,8 @@ def review_requirements(service, body, ctx):
         failure.trace = trace
         failure.validation = {'stage':'requirements_validation','path':path,'reason':hint['reason']}
         raise failure from error
-    checked, issues = verified_review(result, SourceLocations(sources, service.blobs))
-    review = {**checked, 'source_hashes': hashes, 'goal': goal, 'trace_id': trace['trace_id'],
+    checked, issues = verified_review(result, SourceLocations(sources, service.blobs, layout_pdf=True))
+    review = {**checked, 'source_hashes': hashes, 'source_signatures': signatures, 'goal': goal, 'trace_id': trace['trace_id'],
               'created_at': now(), 'citation_resolutions': [], 'evidence_policy': POLICY}
     attempts = trace.get('attempts') or [{}]
     notes = trace.get('observation_projection') or attempts[-1].get('observation_projection', {})
@@ -238,8 +252,10 @@ def review_requirements(service, body, ctx):
         if notes.get('omitted') or notes.get('unreadable_observations'):
             review['summary'] += copy_text(' Additional AI observations that could not be verified were omitted.',
                 ' 資料と照合できない補足情報は整理結果に含めていません。')
-    if issues:
+    if (issues or review['unreadable_pdf_pages'] or review['questions']
+            or any(check['status'] != 'documented' for check in review['checks'])):
         review['review_status'] = 'partial'
+    if issues:
         review['reference_issues'] = issues
     wk = ('workspaces', wid)
     source_keys = [('sources', wid + '-' + sid) for sid in hashes]
@@ -248,12 +264,14 @@ def review_requirements(service, body, ctx):
         if current['frozen']: raise JTError('FROZEN', 'This evaluation is frozen.', 409)
         if current['version'] != ws['version'] or current['goal'] != ws['goal'] or current['source_ids'] != ws['source_ids']:
             raise JTError('STALE', 'The work changed during review. Review the current materials.', 409)
-        if any(not values[k] or values[k]['version_hash'] != hashes[k[1][len(wid)+1:]] for k in source_keys):
+        saved = [values[key] for key in source_keys]
+        if any(source is None for source in saved) or source_signatures(saved) != signatures:
             raise JTError('STALE', 'A source changed during review.', 409)
         previous = current.get('requirements_review') or {}
         if previous != (ws.get('requirements_review') or {}):
             raise JTError('STALE', 'Another review was saved. Reopen the current review.', 409)
-        if issues and previous.get('evidence_policy') == POLICY and previous['source_hashes'] == hashes and previous['goal'] == goal and previous.get('review_status') != 'partial':
+        if (issues and valid_snapshot(previous) and previous.get('evidence_policy') == POLICY and previous.get('source_signatures') == signatures
+                and previous['goal'] == goal and previous.get('review_status') != 'partial'):
             return {**previous, 'retained_previous': True}
         if current['version'] >= 0 and current['goal'] != goal: current['status'] = 'STALE'
         current['goal'] = goal
@@ -262,7 +280,8 @@ def review_requirements(service, body, ctx):
         if issues:
             current['model_review_retry'] = {'context': context(current,goal,hashes), 'feedback': issues[0],
                                              'trace_id': trace['trace_id']}
-        current['extraction'] = {'observations': review['observations'], 'source_hashes': hashes, 'trace_id': trace['trace_id']}
+        current['extraction'] = {'observations': review['observations'], 'source_hashes': hashes,
+                                 'source_signatures': signatures, 'trace_id': trace['trace_id']}
         current['shared_trace_ids'].append(trace['trace_id'])
         return review
     return getattr(service, 'commit_review', service.repo.atomic)([wk] + source_keys, commit)

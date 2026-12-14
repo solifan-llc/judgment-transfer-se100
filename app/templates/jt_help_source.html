@@ -23,7 +23,7 @@
     {% elif kind == 'table' %}
       <div class="help-table" tabindex="0"><table><thead><tr>{% for cell in value[0] %}<th scope="col">{{ cell }}</th>{% endfor %}</tr></thead>
       <tbody>{% for row in value[1:] %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
-    {% else %}<p>{{ value }}</p>{% endif %}
+    {% else %}<p{% if data.original_lang %} lang="{{ data.original_lang }}"{% endif %}>{{ value }}</p>{% endif %}
   {% endfor %}
   <p class="help-source-back"><a href="{{ back }}">{{ back_label }}</a></p>
 </main>

@@ -3,7 +3,7 @@
     "ui": {
       "title": "ヘルプ",
       "welcome": "Judgment Transferの使い方",
-      "welcome_body": "手順書を登録し、担当者の説明を加え、同じ案件を前後で比べます。まずは架空の資料で一つの業務を試せます。",
+      "welcome_body": "手順書を登録し、担当者の説明を加え、同じ案件を前後で比べます。スターターキットで一つの業務を試せます。",
       "kits": "スターターキット",
       "kits_body": "業務を選ぶと、作業手順を画面で読めます。資料は一つずつ取得するか、ZIPでまとめて保存できます。",
       "local_starter_scope": "このキットの原本3点を登録すると、SE100に収録された整理結果と条件案を原文の引用とともに確認できます。同梱の補足文には、確認済みの例外条件案が用意されています。案件には、責任者が承認した条件を適用します。",
@@ -140,7 +140,7 @@
             "id": "choose",
             "title": "一つの判断を決める",
             "paragraphs": [
-              "「自分の業務で始める」で、誰が何を決め、どこで次の担当に渡すかを書きます。たとえば「経理受付が請求書を責任者へ回してよいか」。試行には架空の資料、または利用を許可された資料を使います。"
+              "「自分の業務で始める」で、誰が何を決め、どこで次の担当に渡すかを書きます。たとえば「経理受付が請求書を責任者へ回してよいか」。スターターキットの資料か、利用を許可された資料を使います。"
             ],
             "action": [
               "#workbench",
@@ -734,7 +734,7 @@
     "ui": {
       "title": "Help",
       "welcome": "Get started with Judgment Transfer",
-      "welcome_body": "Add a procedure, include the task owner’s explanation, and compare the same cases before and after. Start with a fictional workflow.",
+      "welcome_body": "Add a procedure, include the task owner’s explanation, and compare the same cases before and after. Try a workflow from a starter kit.",
       "kits": "Starter kits",
       "kits_body": "Choose a workflow to read its guide. Download each file individually or save everything in a ZIP.",
       "local_starter_scope": "Uploading the three original files opens the reviewed findings, draft conditions and source passages included on the SE100. The included follow-up explanation has a reviewed exception. The approver confirms the conditions before they are applied to cases.",
@@ -871,7 +871,7 @@
             "id": "choose",
             "title": "Pick one decision",
             "paragraphs": [
-              "Choose “Use my own workflow”. Describe who decides what and where the next person takes over. For example, decide whether Accounts Payable can route an invoice to the approver. Use fictional materials or sources you are allowed to use."
+              "Choose “Use my own workflow”. Describe who decides what and where the next person takes over. For example, decide whether Accounts Payable can route an invoice to the approver. Use the starter kit or documents you have permission to use."
             ],
             "action": [
               "#workbench",

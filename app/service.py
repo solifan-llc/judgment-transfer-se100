@@ -9,6 +9,8 @@ from decision_progress import CYCLE_MESSAGE, decision_fields, state_key
 from workflow_review import input_issues
 from adapters.evidence import inspect_file, validate_ref
 from core.models import ROOT, JTError, check, digest, execute, score, validate_case, validate_domain
+from review_materials import same_source_snapshot, source_signatures
+from storage.repository import read_original
 
 ARMS = ('A_SOURCE_ONLY', 'B_TEXT_ADDED', 'C_JT_RULES')
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -21,7 +23,8 @@ class Service:
     def __init__(self, repo, blobs, adapter): self.repo, self.blobs, self.adapter = repo, blobs, adapter
     def workspace(self, wid, ctx):
         ws = self.repo.get('workspaces', wid)
-        if not ws or ws['owner'] != ctx['owner']: raise JTError('NOT_FOUND', 'Workspace not found.', 404)
+        if not ws or (ws['owner'] != ctx['owner'] and wid not in ctx.get('readable',())):
+            raise JTError('NOT_FOUND', 'Workspace not found.', 404)
         return ws
     def owned(self, kind, identifier, ctx):
         doc = self.repo.get(kind, identifier)
@@ -64,41 +67,127 @@ class Service:
                                                allow_earlier_notes=allow_earlier_notes):
             raise JTError('STALE', 'The approved conditions do not match the current work materials.', 409)
 
+    @staticmethod
+    def current_review_basis(ws):
+        review = ws.get('requirements_review') or {}
+        if not review.get('trace_id'):
+            return None
+        return {'trace_id': review['trace_id'], 'evidence_policy': review.get('evidence_policy')}
+
+    def local_draft_basis(self, ws, draft):
+        """Preserve provenance through guided edits, including pre-.49 parent drafts."""
+        if self.adapter.mode != 'LOCAL_OV':
+            return None
+        seen = set()
+        while draft and draft.get('workspace_id') == ws['workspace_id']:
+            if 'review_basis' in draft:
+                return draft['review_basis']  # Explicit None is an independent extraction.
+            if draft.get('origin') == 'LOCAL_OV':
+                basis = self.current_review_basis(ws)
+                job_id = ws.get('draft_job_id')
+                job = self.repo.get('draft_jobs', job_id) if job_id else None
+                if job and job.get('draft_id') == draft['draft_id'] and len(job.get('snapshot') or ()) > 4:
+                    extraction_id = job['snapshot'][4]
+                    trace = self.repo.get('traces', extraction_id) if extraction_id else None
+                    result = (trace or {}).get('result') or {}
+                    if basis and basis['trace_id'] == extraction_id:
+                        return {'evidence_policy': 'unbound', 'trace_id': extraction_id}
+                    if isinstance(result, dict):
+                        if 'checks' in result or 'c' in result or (trace or {}).get('settings', {}).get('method') == 'sectional_review':
+                            return {'evidence_policy': 'unbound', 'trace_id': extraction_id}
+                        if 's' in result or 'observations' in result:
+                            return None  # The saved job explicitly used a standalone extraction.
+                if basis:
+                    # A legacy model proposal in a reviewed workspace lacks demonstrable linkage to the
+                    # current review. Re-running extraction must not certify that pre-existing proposal.
+                    return {'evidence_policy': 'unbound', 'trace_id': None}
+                return None
+            parent = draft.get('revision_of')
+            if draft.get('origin') != 'HUMAN_EDIT' or not parent or parent in seen:
+                break
+            seen.add(parent)
+            draft = self.repo.get('drafts', parent)
+        return None
+
+    @classmethod
+    def current_draft_basis(cls, ws, basis):
+        from review_grounding import POLICY
+        from review_validity import valid_snapshot
+        return basis is None or (basis.get('evidence_policy') == POLICY and basis == cls.current_review_basis(ws)
+                               and valid_snapshot(ws.get('requirements_review')))
+
+    @classmethod
+    def require_current_draft_basis(cls, ws, basis):
+        if not cls.current_draft_basis(ws, basis):
+            raise JTError('STALE', 'Organize the current materials, then regenerate the conditions before approval. / '
+                          '「業務を整理する」で現在の資料を再確認し、判断条件案を作り直してください。', 409)
+
     def verify_local_draft_sources(self, ws, draft):
         if self.adapter.mode == 'LOCAL_OV':
+            self.require_current_draft_basis(ws, self.local_draft_basis(ws, draft))
             from draft_condition_review import require_review
+            current = [self.source(ws['workspace_id'], sid) for sid in draft['domain']['source_hashes']]
+            signatures = draft.get('source_signatures')
+            if (signatures is None and draft.get('origin') == 'LOCAL_OV'
+                    or signatures is not None and not same_source_snapshot(current, signatures)):
+                raise JTError('STALE', 'Reopen the current materials and prepare the conditions again. / '
+                              '現在の資料を再整理し、判断条件案を確認してください。', 409)
             require_review(draft['domain'])
         if draft.get('origin') == 'LOCAL_OV':
             from adapters.source_locations import SourceLocations
             from review_grounding import require_agreeing_actions
-            require_agreeing_actions(SourceLocations(self.sources(ws), self.blobs))
+            resolver = SourceLocations(self.sources(ws), self.blobs, layout_pdf=True)
+            require_agreeing_actions(resolver)
+            selected = draft.get('instruction_source_ids')
+            if any(selected is None or page['source_id'] in selected for page in resolver.unreadable_pdf_pages()):
+                raise JTError('UNREADABLE_SOURCE',
+                              'Check the original PDF or select an accessible copy before approving. / '
+                              '承認の前にPDFを原本で確認するか、読み取り可能な資料で判断条件案を作ってください。', 422)
 
     def create_workspace(self, body, ctx):
-        wid = ident('ws',ctx); old = self.repo.get('workspaces',wid)
-        if old: return self.summary(wid,ctx)
+        wid = ident('ws', ctx)
+        wk = ('workspaces', wid)
         pack = body.get('sample',body.get('sample_id'))
+
+        def needs_creation(workspace):
+            # A failed older starter import can leave an empty workspace behind.
+            return workspace is None or (pack is not None and workspace.get('sample') == pack
+                    and workspace['status'] == 'EMPTY' and workspace['version'] == -1
+                    and not workspace['source_ids'] and not workspace['case_ids'] and not workspace.get('draft_id'))
+
+        if not needs_creation(self.repo.get(*wk)):
+            return self.summary(wid, ctx)
         if pack not in (None, 'invoice_routing', 'support_triage'): raise JTError('INVALID_INPUT','Unknown sample.')
         ws = {'workspace_id':wid, 'owner':ctx['owner'], 'created_at':now(), 'mode':self.adapter.mode,
               'goal':str(body.get('goal',''))[:2000], 'version':-1, 'status':'EMPTY', 'source_ids':[], 'human_source_ids':[],
               'case_ids':[], 'run_ids':[], 'teaching_ids':[], 'question_ids':[], 'leases':{}, 'sample':pack,
               'frozen':False, 'approved_count':0, 'shared_trace_ids':[]}
-        if body.get('approval_process') == 'review_then_approve':
+        if ctx.get('account') or body.get('approval_process') == 'review_then_approve':
             ws['approval_process'] = 'review_then_approve'
-        self.repo.put('workspaces',wid,ws)
+        entries = {wk: ws}
         if pack:
             folder=ROOT/'fixtures'/pack
             domain=json.loads((folder/'domain_v0.json').read_text())
             sid=next(iter(domain['source_hashes']))
-            self.add_source(wid,'source_sop.txt',(folder/'source_sop.txt').read_bytes(),'text/plain',ctx,source_id=sid)
+            original = (folder/'source_sop.txt').read_bytes()
+            metadata, _ = inspect_file('source_sop.txt', original, 'text/plain')
+            source = self.store_source(wid, sid, metadata, original)
+            entries[('sources', wid+'-'+sid)] = source
             for rule in domain['rules']: rule['approved_by']=None
             draft_id=ident('draft',ctx)
-            self.repo.put('drafts',draft_id,{'draft_id':draft_id,'workspace_id':wid,'base_version':-1,'domain':domain,'origin':'SOURCE_TEMPLATE','trace_ids':[]})
+            entries[('drafts',draft_id)] = {'draft_id':draft_id,'workspace_id':wid,'base_version':-1,
+                                           'domain':domain,'origin':'SOURCE_TEMPLATE','trace_ids':[]}
             cases=json.loads((folder/'cases.json').read_text())
             expected=json.loads((folder/'expected_private_to_scorer.json').read_text())
-            for case in cases: self.repo.put('cases',wid+'-'+case['case_id'],case)
-            for item in expected: self.repo.put('expected',wid+'-'+item['case_id'],item)
-            ws=self.workspace(wid,ctx); ws.update(goal=domain['goal'],case_ids=[c['case_id'] for c in cases],draft_id=draft_id,status='DRAFT')
-            self.repo.put('workspaces',wid,ws)
+            for case in cases: entries[('cases',wid+'-'+case['case_id'])] = case
+            for item in expected: entries[('expected',wid+'-'+item['case_id'])] = item
+            ws.update(goal=domain['goal'],source_ids=[sid],case_ids=[c['case_id'] for c in cases],draft_id=draft_id,status='DRAFT')
+
+        def commit(values):
+            if needs_creation(values[wk]):
+                values.update(entries)
+
+        self.repo.atomic(entries, commit)
         return self.summary(wid,ctx)
 
     def prepare_source_media(self, wid, sid, blob_id, metadata, data):
@@ -119,24 +208,29 @@ class Service:
         self.blobs.put(media_blob, recognized, 'application/json')
         metadata['local_media'] = {'blob_id': media_blob, 'digest': recognized_hash}
 
-    def add_source(self,wid,name,data,mime,ctx,source_id=None):
+    def store_source(self, wid, sid, metadata, data):
+        blob_id = digest([wid, sid, metadata['version_hash']])
+        self.prepare_source_media(wid, sid, blob_id, metadata, data)
+        self.blobs.put(blob_id, data, metadata['mime'])
+        return {**metadata, 'source_id': sid, 'workspace_id': wid, 'blob_id': blob_id, 'human': False}
+
+    def add_source(self,wid,name,data,mime,ctx,source_id=None,*,initial_id=None):
         ws=self.workspace(wid,ctx)
         if ws['frozen']: raise JTError('FROZEN','This evaluation workspace is frozen. Create a new workspace to change it.',409)
         local = self.adapter.mode == 'LOCAL_OV'
         max_files, max_mib, pdf_pages = (30, 100, 100) if local else (5, 20, 10)
         metadata,_=inspect_file(name,data,mime,pdf_pages=pdf_pages)
-        sid=source_id or ident('src',ctx)
+        sid=source_id or initial_id or ident('src',ctx)
         if not all(c.isalnum() or c in '_-' for c in sid) or len(sid)>64: raise JTError('INVALID_INPUT','Invalid source ID.')
+        if source_id is not None and sid not in ws['source_ids']:
+            raise JTError('NOT_FOUND', 'Select a registered work material to replace.', 404)
         def check_capacity(count, size):
             if count > max_files or size > max_mib*1024*1024:
                 raise JTError('INPUT_TOO_LARGE', f'Maximum {max_files} source files and {max_mib} MiB per workspace.', 413)
 
         current=[s for s in self.sources(ws) if s['source_id']!=sid]
         check_capacity(len(current)+1, sum(s['size'] for s in current)+len(data))
-        blob_id=digest([wid,sid,metadata['version_hash']])
-        self.prepare_source_media(wid, sid, blob_id, metadata, data)
-        self.blobs.put(blob_id,data,metadata['mime'])
-        source={**metadata,'source_id':sid,'workspace_id':wid,'blob_id':blob_id,'human':False}
+        source = self.store_source(wid, sid, metadata, data)
         wk,sk=('workspaces',wid),('sources',wid+'-'+sid)
         source_keys={s['source_id']:('sources',wid+'-'+s['source_id']) for s in current}
 
@@ -148,13 +242,17 @@ class Service:
             if missing:
                 return missing
             check_capacity(len(others)+1, sum(values[source_keys[i]]['size'] for i in others)+len(data))
-            if sid not in w['source_ids']: w['source_ids'].append(sid)
             old=values[sk]
-            if source.get('local_media') and old and old['version_hash'] == source['version_hash'] and old.get('local_media'):
+            if initial_id is not None and old:
                 return old
-            if w['version']>=0 and (old is None or old['version_hash']!=source['version_hash']): w['status']='STALE'
-            values[sk]=source
-            return source
+            if sid not in w['source_ids']: w['source_ids'].append(sid)
+            saved = source
+            if source.get('local_media') and old and old['version_hash'] == source['version_hash'] and old.get('local_media'):
+                saved = {**source, 'local_media':old['local_media']}
+            if w['version'] >= 0 and (old is None or source_signatures([old]) != source_signatures([saved])):
+                w['status'] = 'STALE'
+            values[sk]=saved
+            return saved
 
         # Firestore reads must be declared before a write. Include any new file
         # registered by another tab, then recheck every current size atomically.
@@ -165,9 +263,15 @@ class Service:
             source_keys.update({i:('sources',wid+'-'+i) for i in result})
 
     def summary(self,wid,ctx):
+        with self.repo.read_snapshot():
+            return self.workspace_summary(wid, ctx)
+
+    def workspace_summary(self, wid, ctx):
         ws=self.workspace(wid,ctx)
         value={k:v for k,v in ws.items() if k not in ('owner','leases')}
-        value['sources']=[{k:v for k,v in s.items() if k!='blob_id'} for s in self.sources(ws)]
+        sources = self.sources(ws)
+        value['sources']=[{k:v for k,v in s.items() if k!='blob_id'} for s in sources]
+        value['review_source_signatures'] = source_signatures(sources)
         value['domain']=self.domain(ws) if ws['version']>=0 else None
         value['draft']=copy.deepcopy(self.repo.get('drafts',ws['draft_id'])) if ws.get('draft_id') else None
         if value['draft']:
@@ -178,6 +282,8 @@ class Service:
             if self.adapter.mode == 'LOCAL_OV' and value['draft']['base_version'] == ws['version']:
                 from draft_condition_review import issues
                 value['draft']['condition_review_issues'] = issues(value['draft']['domain'])
+                basis = self.local_draft_basis(ws, value['draft'])
+                value['draft']['requires_review_regeneration'] = not self.current_draft_basis(ws, basis)
         value['dev_cases']=[self.case(wid,cid) for cid in ws['case_ids'] if self.case(wid,cid)['split']=='dev']
         value['questions']=[self.repo.get('questions',qid) for qid in ws['question_ids']]
         value['teachings']=[self.repo.get('teachings',tid) for tid in ws['teaching_ids']]
@@ -201,7 +307,7 @@ class Service:
                 mime = source['mime']
                 if mime not in ('text/plain', 'application/pdf'):
                     continue
-                data = self.blobs.get(source['blob_id'])
+                data = read_original(self.blobs, source)
                 if mime == 'text/plain':
                     parts = enumerate(data.decode('utf-8-sig').splitlines(), 1)
                     kind = 'line'
@@ -240,6 +346,7 @@ class Service:
         draft_id=ident('draft',ctx); old=self.repo.get('drafts',draft_id)
         if old:return old
         traces=[]; observations=[]; revision=None
+        review_basis = None
         if body.get('revise_draft_id') is not None:
             if body.get('domain') is not None:
                 raise JTError('INVALID_INPUT','Choose either a model revision or an edited draft.')
@@ -247,6 +354,7 @@ class Service:
             if (prior['workspace_id']!=wid or prior['draft_id']!=ws.get('draft_id') or prior['base_version']!=ws['version'] or
                     prior['domain']['source_hashes']!={s['source_id']:s['version_hash'] for s in sources}):
                 raise JTError('STALE','Open the current unapproved draft before revising it.',409)
+            self.require_current_draft_basis(ws, self.local_draft_basis(ws, prior))
             findings=self.draft_input_issues(ws, prior)
             if not findings:raise JTError('INVALID_INPUT','This draft has no flagged input issues to revise.')
             revision={'draft_id':prior['draft_id'],'domain':copy.deepcopy(prior['domain']),'input_review_issues':findings}
@@ -275,6 +383,8 @@ class Service:
             if (prior['workspace_id']!=wid or prior['draft_id']!=ws.get('draft_id') or prior['base_version']!=ws['version'] or
                     prior['domain']['source_hashes']!={s['source_id']:s['version_hash'] for s in sources}):
                 raise JTError('STALE','The draft changed. Reopen the current draft. / 条件案が更新されました。開き直してください。',409)
+            review_basis = self.local_draft_basis(ws, prior)
+            self.require_current_draft_basis(ws, review_basis)
             domain,correction=prepare(prior,body['guided_edit'],lambda ref:self.source_check(wid,ref),not ws['case_ids'] and not ws['run_ids'])
             recovery_id = prior.get('repair_baseline_run_id')
             revision={'draft_id':prior['draft_id']}
@@ -286,6 +396,18 @@ class Service:
             extracted=ws.get('extraction')
             if not extracted or extracted['source_hashes']!={s['source_id']:s['version_hash'] for s in sources}:
                 raise JTError('EXTRACTION_REQUIRED','Read the current source material before drafting the workflow.',409)
+            signatures = source_signatures(sources)
+            if extracted.get('source_signatures', signatures) != signatures:
+                raise JTError('EXTRACTION_REQUIRED', 'Review the current originals before preparing conditions.', 409)
+            from review_grounding import POLICY
+            from review_validity import valid_snapshot
+            review = ws.get('requirements_review') or {}
+            if (self.adapter.mode == 'LOCAL_OV' and review.get('trace_id') == extracted.get('trace_id')
+                    and (review.get('evidence_policy') != POLICY or not valid_snapshot(review)
+                         or review.get('source_signatures') != signatures)):
+                raise JTError('STALE', 'Review the original materials again with the current version before drafting.', 409)
+            if self.adapter.mode == 'LOCAL_OV' and review.get('trace_id') == extracted.get('trace_id'):
+                review_basis = self.current_review_basis(ws)
             instructions = sources if instruction_source_ids is None else [
                 source for source in sources if source['source_id'] in instruction_source_ids]
             observations=extracted['observations']
@@ -344,6 +466,9 @@ class Service:
         input_record_refs = self.input_record_refs(ws, domain, instruction_source_ids)
         draft={'draft_id':draft_id,'workspace_id':wid,'base_version':ws['version'],'domain':domain,'observations':observations,'origin':origin,'trace_ids':traces,
                'input_record_refs':input_record_refs, 'input_review_issues':input_issues(domain, input_record_refs),'revision_of':revision['draft_id'] if revision else None}
+        if self.adapter.mode == 'LOCAL_OV' and (origin == 'LOCAL_OV' or correction):
+            draft['review_basis'] = review_basis
+        draft['source_signatures'] = source_signatures(sources)
         if self.adapter.mode == 'LOCAL_OV':
             from draft_condition_review import issues
             draft['condition_review_issues'] = issues(domain)
@@ -361,12 +486,16 @@ class Service:
             corrections[correction['field_id']]=correction
             draft['guided_corrections']=corrections
         wk,dk=('workspaces',wid),('drafts',draft_id)
-        file_sources = {('sources',wid+'-'+s['source_id']):s['version_hash'] for s in sources} if origin == 'HUMAN_IMPORT' else {}
+        file_sources = [('sources', wid + '-' + source['source_id']) for source in sources]
         def commit(values):
+            workspace = values[wk]
+            self.require_current_draft_basis(workspace, review_basis)
+            if (workspace['frozen'] or workspace['source_ids'] != ws['source_ids']
+                    or not same_source_snapshot((values[key] for key in file_sources), draft['source_signatures'])):
+                raise JTError('STALE', 'The materials changed before saving the conditions.', 409)
             if origin == 'HUMAN_IMPORT' and (
-                    values[wk]['frozen'] or values[wk].get('draft_id') != ws.get('draft_id') or
-                    set(values[wk]['source_ids']) != set(domain['source_hashes']) or
-                    any(not values[key] or values[key]['version_hash'] != hashed for key,hashed in file_sources.items())):
+                    workspace.get('draft_id') != ws.get('draft_id') or
+                    set(workspace['source_ids']) != set(domain['source_hashes'])):
                 raise JTError('VERSION_CONFLICT','The workspace changed. Reopen the current materials.',409)
             if recovery_id and (values[wk].get('draft_id') != ws.get('draft_id') or values[wk]['frozen'] or
                     values[wk]['status'] != 'READY' or not materials_match(values[wk],domain,recovery_id)):
@@ -393,17 +522,29 @@ class Service:
         for observation in result['observations']:
             check('Observation',observation)
             for ref in observation['source_refs']:self.source_check(wid,ref)
-        result.update(source_hashes={s['source_id']:s['version_hash'] for s in sources},trace_id=trace['trace_id'])
+        signatures = source_signatures(sources)
+        result.update(source_hashes={s['source_id']:s['version_hash'] for s in sources},source_signatures=signatures,trace_id=trace['trace_id'])
+        wk = ('workspaces', wid)
+        source_keys = [('sources', wid + '-' + source['source_id']) for source in sources]
         def commit(values):
-            values[('workspaces',wid)]['extraction']=result
-            values[('workspaces',wid)]['shared_trace_ids'].append(trace['trace_id'])
+            current = values[wk]
+            if (current['frozen'] or current['version'] != ws['version'] or current['source_ids'] != ws['source_ids']
+                    or not same_source_snapshot((values[key] for key in source_keys), signatures)):
+                raise JTError('STALE', 'The originals changed during extraction. Review the current materials again.', 409)
+            current['extraction']=result
+            current['shared_trace_ids'].append(trace['trace_id'])
             return result
-        return self.repo.atomic([('workspaces',wid)],commit)
+        return self.repo.atomic([wk, *source_keys],commit)
 
     def approve_domain(self,body,ctx):
         draft=self.owned('drafts',required(body,'draft_id'),ctx);wid=draft['workspace_id'];ws=self.workspace(wid,ctx)
+        approval_basis = self.local_draft_basis(ws, draft)
+        self.require_current_draft_basis(ws, approval_basis)
         from action_disposition import verify_approval
         verify_approval(draft)
+        review = ctx.get('approval_review')
+        if review and digest(draft['domain']) != review['proposal_hash']:
+            raise JTError('STALE', 'The conditions changed after task owner review.', 409)
         self.verify_local_draft_sources(ws, draft)
         from baseline_recovery import materials_match
         repaired_run = self.owned('runs',draft['repair_baseline_run_id'],ctx) if draft.get('repair_baseline_run_id') else None
@@ -417,17 +558,27 @@ class Service:
         for cid in ws['case_ids']:validate_case(self.case(wid,cid),domain)
         source_keys=[('sources',wid+'-'+sid) for sid in domain['source_hashes']]
         wk,dk=('workspaces',wid),('domains',wid+'-v'+str(base+1))
+        draft_key = ('drafts', draft['draft_id'])
         from history import prepared
         hk,record,fix=prepared(self,ws,ctx,body,'workflow_approval',{'domain':domain,**({'repair_baseline_run_id':draft['repair_baseline_run_id']} if draft.get('repair_baseline_run_id') else {}),**({'input_corrections':draft['guided_corrections']} if draft.get('guided_corrections') else {})},[self.source(wid,sid) for sid in domain['source_hashes']])
         def commit(values):
             w=values[wk]
+            self.require_current_draft_basis(w, approval_basis)
             if w['version']!=base or w.get('draft_id')!=draft['draft_id']:
                 raise JTError('VERSION_CONFLICT','This draft is no longer current. Reopen the latest draft.',409)
+            current_draft = values[draft_key]
+            if (not current_draft or current_draft['domain'] != draft['domain']
+                    or current_draft.get('source_signatures') != draft.get('source_signatures')
+                    or current_draft.get('review_basis') != draft.get('review_basis')):
+                raise JTError('STALE', 'The draft changed before approval.', 409)
             if not materials_match(w,domain,repaired_run):
                 raise JTError('STALE','The set of work materials changed. Review all current materials and prepare a new draft.',409)
             if w['frozen']:raise JTError('FROZEN','Workspace is frozen.',409)
             for sid,hashed in domain['source_hashes'].items():
                 if not values[('sources',wid+'-'+sid)] or values[('sources',wid+'-'+sid)]['version_hash']!=hashed:raise JTError('STALE','Source changed. Draft and review again.',409)
+            signatures = draft.get('source_signatures')
+            if signatures is not None and not same_source_snapshot((values[key] for key in source_keys), signatures):
+                raise JTError('STALE', 'The materials changed after preparing the draft.', 409)
             fix(values)
             values[dk]={'domain':domain,'approved_at':record['recorded_at'],'origin':draft['origin'],'record_id':record['record_id'],'reviewer_name':record['reviewer_name'],'memo':record['memo']}
             if repaired_run:
@@ -440,14 +591,18 @@ class Service:
                 values[dk]['repair_baseline_run_id'] = repaired_run['run_id']
             w.update(version=base+1,status='READY',goal=domain['goal'])
             return {'version':base+1,'domain':domain}
-        return self.repo.atomic([wk,dk,hk]+source_keys,commit)
+        return self.repo.atomic([wk,dk,hk,draft_key]+source_keys,commit)
 
     def rollback(self,body,ctx):
         wid=required(body,'workspace_id');ws=self.workspace(wid,ctx)
         if ws['frozen']:raise JTError('FROZEN','Workspace is frozen.',409)
         target=required(body,'target_version');base=required(body,'base_version')
         if type(target) is not int or target<0 or target>ws['version']:raise JTError('INVALID_INPUT','Unknown historical version.')
-        domain=copy.deepcopy(self.domain(ws,target));domain['version']=base+1
+        domain=copy.deepcopy(self.domain(ws,target))
+        review = ctx.get('approval_review')
+        if review and digest(domain) != review['proposal_hash']:
+            raise JTError('STALE', 'The conditions changed after task owner review.', 409)
+        domain['version']=base+1
         self.require_approved_materials(ws, domain)
         if self.adapter.mode == 'LOCAL_OV':
             from draft_condition_review import require_review
@@ -639,9 +794,13 @@ class Service:
         if self.adapter.mode == 'LOCAL_OV':
             from draft_condition_review import require_review
             require_review(domain, rules)
-        for rule in rules:rule['approved_by']='human:'+digest(ctx.get('signing_session', ctx['owner']))[:12]
         replacements={r['rule_id'] for r in rules};domain['rules']=[r for r in domain['rules'] if r['rule_id'] not in replacements]+rules
-        human=self.source(wid,doc['source_id']);domain['source_hashes'][human['source_id']]=human['version_hash'];domain['version']=base+1
+        human=self.source(wid,doc['source_id']);domain['source_hashes'][human['source_id']]=human['version_hash']
+        review = ctx.get('approval_review')
+        if review and digest(domain) != review['proposal_hash']:
+            raise JTError('STALE', 'The supplement changed after task owner review.', 409)
+        for rule in rules:rule['approved_by']='human:'+digest(ctx.get('signing_session', ctx['owner']))[:12]
+        domain['version']=base+1
         validate_domain(domain,lambda ref:self.source_check(wid,ref))
         wk,tk,dk=('workspaces',wid),('teachings',tid),('domains',wid+'-v'+str(base+1))
         from contrast_question import saved_evidence
@@ -649,6 +808,7 @@ class Service:
         evidence=saved_evidence(q)
         from history import prepared
         hk,record,fix=prepared(self,ws,ctx,body,'teaching_approval',{'domain':domain,**({'handoff_corrections':doc['guided_corrections']} if doc.get('guided_corrections') else {}),'explanation':doc['teaching']['human_text'],'question':q},[self.source(wid,sid) for sid in domain['source_hashes']])
+        source_keys = [('sources', wid + '-' + sid) for sid in domain['source_hashes']]
         def commit(values):
             w=values[wk]
             if evidence:evidence.check(values)
@@ -656,7 +816,9 @@ class Service:
             if values[tk].get('review_withdrawn_at'):
                 from teaching_revision import stale
                 raise stale()
-            if w['version']!=base or values[tk]['teaching']['approval_state']!='DRAFT':raise JTError('VERSION_CONFLICT','This approval is no longer current.',409)
+            if (w['version'] != base or values[tk]['teaching'] != doc['teaching']
+                    or values[tk]['teaching']['approval_state'] != 'DRAFT'):
+                raise JTError('VERSION_CONFLICT','This approval is no longer current.',409)
             if w['status']=='STALE':raise JTError('STALE','Re-approve current sources first.',409)
             fix(values)
             values[dk]={'domain':domain,'approved_at':record['recorded_at'],'origin':doc.get('origin',self.adapter.mode),'teaching_id':tid,'record_id':record['record_id'],'reviewer_name':record['reviewer_name'],'memo':record['memo']}
@@ -664,7 +826,7 @@ class Service:
             values[tk]['teaching'].update(approval_state='APPROVED',proposed_rules=rules)
             w.update(version=base+1,status='READY',approved_count=w['approved_count']+1);w['human_source_ids'].append(doc['source_id'])
             return {'version':base+1,'domain':domain}
-        return self.repo.atomic([wk,tk,dk,hk]+(evidence.keys if evidence else []),commit)
+        return self.repo.atomic([wk,tk,dk,hk,*source_keys]+(evidence.keys if evidence else []),commit)
 
     def freeze(self,body,ctx):
         if not ctx['admin']:raise JTError('ADMIN_REQUIRED','Evaluation freeze requires administrator access.',403)
@@ -724,12 +886,27 @@ class Service:
     def create_run(self,body,ctx):
         # Repeated successful requests remain readable even after their allowance
         # has been consumed or the workspace has moved to a later version.
-        run_id=ident('run',ctx);old=self.repo.get('runs',run_id)
+        wid = required(body, 'workspace_id')
+        run_id = ident('run', ctx)
+        rk = ('runs', run_id)
+        try:
+            request_hash = digest(body)
+        except ValueError as exc:
+            raise JTError('INVALID_INPUT', 'Use finite numbers in the trial settings.') from exc
+
+        def result(run):
+            if run['workspace_id'] != wid or run.get('request_hash', request_hash) != request_hash:
+                raise JTError('IDEMPOTENCY_CONFLICT', 'This request already identifies a different trial.', 409)
+            return {'run_id': run_id, 'total': len(run['task_ids']), 'mode': run['mode']}
+
+        old = self.repo.get(*rk)
         if old:
-            self.workspace(required(body,'workspace_id'),ctx)
-            if old['workspace_id']!=body['workspace_id']:
-                raise JTError('IDEMPOTENCY_CONFLICT','This request already identifies a different workspace.',409)
-            return self.run_view(run_id,ctx)
+            self.workspace(wid, ctx)
+            if 'request_hash' not in old and (body_hash := ctx.get('legacy_body_hash')):
+                legacy = self.repo.get('requests', digest([ctx['owner'], '/api/v1/runs', ctx['operation']]))
+                if legacy and legacy['body_hash'] != body_hash:
+                    raise JTError('IDEMPOTENCY_CONFLICT', 'This request already identifies a different trial.', 409)
+            return result(old)
         from history import actor
         person=actor(body)
         selected=self.run_inputs(body,ctx)
@@ -749,7 +926,7 @@ class Service:
                 task_id='task_'+digest([run_id,arm,case['case_id'],repeat])[:40];task_ids.append(task_id)
                 tasks[('tasks',task_id)]={'task_id':task_id,'run_id':run_id,'workspace_id':wid,'case_id':case['case_id'],'arm':arm,'repeat':repeat,
                     'status':'PENDING','lease_token':None,'lease_until':0,'attempts':0,'state':copy.deepcopy(case['initial_state']),'step_index':0,'receipt_ids':[],'trace_ids':[]}
-        run={**person,'run_id':run_id,'workspace_id':wid,'domain':domain,'domain_hash':digest(domain),'dataset_hash':digest(cases),'prompt_hash':digest({'settings':config.SETTINGS,'arm':arm}),
+        run={**person,'run_id':run_id,'workspace_id':wid,'request_hash':request_hash,'domain':domain,'domain_hash':digest(domain),'dataset_hash':digest(cases),'prompt_hash':digest({'settings':config.SETTINGS,'arm':arm}),
              'code_hash':config.CODE_HASH,'mode':self.adapter.mode,'model_settings':config.SETTINGS,'arm':arm,'split':split,'repeats':repeats,'case_ids':[c['case_id'] for c in cases],
              'baseline_run_id':body.get('baseline_run_id'),'task_ids':task_ids,'created_at':now(),'cancelled':False,'active_version':ws['version'],'human_text':'\n\n'.join(texts),'source_ids':[s['source_id'] for s in sources],
              'source_hashes':{s['source_id']:s['version_hash'] for s in (sources if arm=='C_JT_RULES' else self.sources(ws,True))},'evidence_sources_snapshot':copy.deepcopy(sources if arm=='C_JT_RULES' else self.sources(ws,True)),
@@ -761,9 +938,11 @@ class Service:
         if arm=='C_JT_RULES':
             from approved_execution import PROTOCOL
             run['execution_protocol']=PROTOCOL
-        wk,rk=('workspaces',wid),('runs',run_id)
+        wk=('workspaces',wid)
         case_keys=[('cases',wid+'-'+cid) for cid in run['case_ids']]
         def commit(values):
+            if values[rk] is not None:
+                return result(values[rk])
             current=values[wk]
             if current['version']!=ws['version'] or current['status']!='READY':raise JTError('VERSION_CONFLICT','Workflow changed before the run began.',409)
             if current['case_ids']!=ws['case_ids'] or digest([values[key] for key in case_keys])!=run['dataset_hash']:
@@ -771,28 +950,29 @@ class Service:
             values[rk]=run
             for key,value in tasks.items():values[key]=value
             current['run_ids'].append(run_id)
-            return {'run_id':run_id,'total':len(task_ids),'mode':self.adapter.mode}
+            return result(run)
         return self.repo.atomic([wk,rk,*case_keys,*tasks],commit)
 
     def step(self,run_id,ctx):
         started=time.monotonic()
-        run=self.owned('runs',run_id,ctx);wid=run['workspace_id'];ws=self.workspace(wid,ctx)
-        if ws.get('recovery_study') and not ctx.get('_recovery111'):
-            raise JTError('CONTROLLED_STUDY','Use the bounded study controller; saved exports remain readable.',409)
-        opkey=('step_requests',digest([ctx['owner'],run_id,ctx['operation']]))
-        cached=self.repo.get(*opkey)
-        if cached and cached.get('receipt_id'):return {'receipt':self.repo.get('receipts',cached['receipt_id']),'duplicate':True}
-        if cached and cached.get('done'):return cached['result']
-        selected=cached.get('task_id') if cached else None
-        if not selected and ws.get('recovery_study') and ctx.get('_recovery111'):
-            selected=ctx.get('_recovery_task')
-            if selected and selected not in run['task_ids']:
-                raise JTError('INVALID_INPUT','Task is outside this run.')
-        if not selected:
-            for tid in run['task_ids']:
-                task=self.repo.get('tasks',tid)
-                if task['status']=='PENDING' or task['status']=='LEASED' and task['lease_until']<=time.time():selected=tid;break
-        if not selected:return {'done':all(self.repo.get('tasks',tid)['status'] in ('COMPLETED','FAILED','CANCELLED') for tid in run['task_ids'])}
+        with self.repo.read_snapshot():
+            run=self.owned('runs',run_id,ctx);wid=run['workspace_id'];ws=self.workspace(wid,ctx)
+            if ws.get('recovery_study') and not ctx.get('_recovery111'):
+                raise JTError('CONTROLLED_STUDY','Use the bounded study controller; saved exports remain readable.',409)
+            opkey=('step_requests',digest([ctx['owner'],run_id,ctx['operation']]))
+            cached=self.repo.get(*opkey)
+            if cached and cached.get('receipt_id'):return {'receipt':self.repo.get('receipts',cached['receipt_id']),'duplicate':True}
+            if cached and cached.get('done'):return cached['result']
+            selected=cached.get('task_id') if cached else None
+            if not selected and ws.get('recovery_study') and ctx.get('_recovery111'):
+                selected=ctx.get('_recovery_task')
+                if selected and selected not in run['task_ids']:
+                    raise JTError('INVALID_INPUT','Task is outside this run.')
+            if not selected:
+                for tid in run['task_ids']:
+                    task=self.repo.get('tasks',tid)
+                    if task['status']=='PENDING' or task['status']=='LEASED' and task['lease_until']<=time.time():selected=tid;break
+            if not selected:return {'done':all(self.repo.get('tasks',tid)['status'] in ('COMPLETED','FAILED','CANCELLED') for tid in run['task_ids'])}
         # A saved run is an immutable experiment, including its implementation.
         # Cached receipts and read-only exports above remain available after upgrades.
         # Do not mark untouched tasks failed or dispatch a call under a new protocol.
@@ -920,6 +1100,10 @@ class Service:
         return self.repo.atomic(keys,commit)
 
     def run_view(self,run_id,ctx,export=False):
+        with self.repo.read_snapshot():
+            return self.run_snapshot(run_id, ctx, export)
+
+    def run_snapshot(self,run_id,ctx,export=False):
         run=self.owned('runs',run_id,ctx);ws=self.workspace(run['workspace_id'],ctx)
         tasks=[self.repo.get('tasks',tid) for tid in run['task_ids']]
         counts={s:sum(t['status']==s for t in tasks) for s in ('PENDING','LEASED','COMPLETED','FAILED','CANCELLED')}
@@ -939,7 +1123,7 @@ class Service:
         if len(traces)!=len(trace_ids): metrics['missing_trace_count']=len(trace_ids)-len(traces)
         metrics['cost_usd']=sum(a.get('cost_usd',0) for trace in traces for a in trace.get('attempts',[]))
         metrics['latency_ms']=sum(trace.get('elapsed_ms',0) for trace in traces)
-        value={'run':{k:v for k,v in run.items() if k not in ('human_text','task_ids','shared_trace_ids')},'tasks':[{k:v for k,v in t.items() if k not in ('lease_token',)} for t in tasks],'metrics':metrics}
+        value={'run':{k:v for k,v in run.items() if k not in ('human_text','task_ids','shared_trace_ids','request_hash')},'tasks':[{k:v for k,v in t.items() if k not in ('lease_token',)} for t in tasks],'metrics':metrics}
         # Reuse traces already loaded for metrics. Bind the displayed facts to the
         # particular task/repeat and its saved decision, even for historical runs.
         traces_by_id = {trace['trace_id']: trace for trace in traces}

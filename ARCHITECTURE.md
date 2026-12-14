@@ -1,61 +1,79 @@
-# ThinkEdge SE100 architecture
+# Judgment Transfer architecture
 
-[日本語](ARCHITECTURE_ja.md) · [English guide](README_en.md) · [Verification](VERIFICATION.md)
+**Lenovo ThinkEdge SE100 edition　｜　1.0.98-se100.54**
 
-**Judgment Transfer `1.0.98-se100.40`.** The SE100 CPU processes originals and proposes decision conditions with evidence. Once a reviewer confirms the case facts and a responsible person approves a version of the conditions, the JT rule engine determines the next action or places the case on hold.
+[English guide](README_en.md) · [日本語](ARCHITECTURE_ja.md) · [Developer Q&A in Japanese](FAQ_ja.md) · [Verification](VERIFICATION.md)
 
-## Deployment and network path
+Judgment Transfer helps teams turn written procedures and staff expertise into explicit decision criteria. **The on-device model identifies candidate passages. Judgment Transfer checks them against the originals.** Once a responsible reviewer approves the criteria, a rule engine applies them to each case and proposes the next action or puts the case on hold.
+
+## Deployment on the local network
 
 ```mermaid
 flowchart TB
-    B["Windows browser"] -->|"127.0.0.1:8090"| C["Windows OpenSSH"]
+    PC["Browser for staff and approvers"]
     subgraph HOST["Lenovo ThinkEdge SE100"]
-        H["Host SSH server"]
-        subgraph UNIT["JT service · private systemd network namespace"]
-            W["Gunicorn / Flask"] -->|"Read originals"| R["OpenVINO CPU · text, OCR and speech"]
-            W -->|"Approved conditions and confirmed facts"| E["Rule engine"]
+        SSH["SSH server"]
+        subgraph JT["Judgment Transfer"]
+            WEB["Web application · Gunicorn / Flask"]
+            AI["On-device inference · OpenVINO GenAI"]
+            CHECK["Source checks and follow-up questions"]
+            RULE["Evaluation of approved rules"]
         end
-        D[("Originals, versions and decision history")]
-        H -->|"Unix socket"| W
-        W <-->|"Save and retrieve"| D
+        DATA[("Originals, versions, approvals and decisions")]
     end
-    C -->|"SSH over the local network"| H
-    classDef client fill:#F8F9FB,color:#244E95,stroke:#244E95
-    classDef service fill:#F8FAFC,color:#406783,stroke:#406783
-    classDef data fill:#FBFAF8,color:#956B24,stroke:#956B24
-    class B,C client
-    class H,W,R,E service
-    class D data
+    PC <-->|"SSH tunnel over the LAN"| SSH
+    SSH <-->|"Unix socket"| WEB
+    WEB -->|"Review and drafting"| AI
+    AI -->|"Candidates"| CHECK
+    WEB -->|"Sources and staff explanations"| CHECK
+    WEB -->|"Approved rules and case facts"| RULE
+    CHECK --> DATA
+    RULE --> DATA
+    DATA -->|"History and citations"| WEB
+    classDef client fill:#F8F9FB,color:#2E426B,stroke:#2E426B
+    classDef service fill:#F8F9FB,color:#244E95,stroke:#244E95
+    classDef inference fill:#F9F8FB,color:#5D4A8A,stroke:#5D4A8A
+    classDef storage fill:#FBFAF8,color:#956B24,stroke:#956B24
+    class PC,SSH client
+    class WEB,CHECK,RULE service
+    class AI inference
+    class DATA storage
 ```
 
-Windows connects to the SE100 host’s SSH server, which forwards requests to `/run/jt-se100-workspace/jt.sock`. Systemd applies `PrivateNetwork=yes` to the JT service. The launcher checks that the service sees only the loopback interface, `lo`. With model files and dependencies prepared in advance, operation requires only the local Windows-to-SE100 connection. [Windows launcher](Open-SE100-JT.cmd) · [Service definition](install-se100-service.sh) · [Application launcher](launch-workspace.sh)
+In the standard deployment, a Windows client connects to the SE100 over the local network. The host SSH server forwards requests to the web application through a Unix socket. Systemd isolates the application in a private network namespace. At startup, the launcher checks that only the loopback interface is visible to the application.
 
-## Reading source material
+With models and dependencies in place, the SE100 handles document processing, inference, rule evaluation and record storage locally. Staff use the browser to view the originals and results. [Discuss your workflow with SOLIFAN](README-SE100-Application-EN.md) · [Operator guide](README-SE100-Workspace-EN.md)
 
-| Material and per-file limits | Processing on the SE100 | Citation |
+## From source material to a follow-up question
+
+| Stage | How it works |
+| --- | --- |
+| 1. Read the originals | References point to lines in text files, pages in text PDFs, original images or time ranges in recordings. OCR captures text in images and video frames. Speech recognition transcribes recorded audio. [File handling](app/adapters/evidence.py) · [Media processing](app/adapters/local_media.py) |
+| 2. Select candidate passages | For a standard initial review, OpenVINO GenAI runs **Qwen2.5-7B-Instruct INT4** on the CPU. The model selects passage numbers for the scope, required facts, sequence of actions, decision criteria, exceptions and completion. If it finds no supporting passage for a topic, it returns zero. [On-device inference](app/adapters/local_ov.py) |
+| 3. Verify the evidence | The application checks the source version, location and quotation. It excludes unverifiable statements from the evidence used for decisions. [Source locations](app/adapters/source_locations.py) · [Review validation](app/requirements_review.py) |
+| 4. Ask staff for clarification | The application compares explicit requirements in the procedure with the case documents. It builds questions when the relevant checks identify gaps or conflicting statements. A staff member’s explanation becomes a source for the next review. [Question logic](app/review_questions.py) |
+
+### Example · Two hotel bills, two different policy lines
+
+In the travel expense demo, both folios show **¥18,600** and a settled balance. When asked to locate the relevant policy lines, the on-device model reads the amount charged to the employee’s card and whether that payment was completed. The application checks both values against the original folio lines and the recorded case facts. It then applies the original procedure to select the relevant policy line.
+
+| Employee | Evidence of personal payment | Next action under the original procedure |
 | --- | --- | --- |
-| UTF-8 TXT, 1 MiB | Split original text into lines | Line |
-| Selectable-text PDF, 1–100 pages, 5 MiB | Extract page text with pypdf. A scanned page can be submitted as PNG or JPEG | Page |
-| PNG or JPEG, 2 MiB, 16 megapixels | Tesseract reads Japanese and English text. When installed, Qwen2.5-VL adds descriptions of visible graphics or highlights | Original image |
-| MP4 with a video track, 60 seconds, 10 MiB | FFmpeg extracts frames and audio. OCR reads on-screen text and Whisper transcribes speech | Start and end times in the recording |
+| Noboru Rei | Cardholder identified, ¥18,600 paid, payment complete | Line 6. Ask the expense reviewer how to handle a receipt in the employee’s name. |
+| Ai Ei | Cardholder, amount and payment status unspecified | Line 4. Ask the employee for an additional payment statement. |
 
-JT samples frames every three seconds and checks for scene changes four times per second, adding up to 12 frames. The vision-language model describes up to three frames. This allows short-lived instructions to be captured and checked by playing the cited interval. A single case read accepts up to 11,000 characters and 220 passages. [File admission](app/adapters/evidence.py) · [Frame selection, OCR and speech](app/adapters/local_media.py) · [Inference and evidence limits](app/adapters/local_ov.py)
+The expense reviewer explains when a receipt in the employee’s name can be accepted. Once the responsible reviewer approves those conditions, only Noboru Rei’s claim moves to the manager for approval. The manager retains the final decision on reimbursement.
 
-## From evidence to a decision
+[Folio verification and policy line selection](app/domestic_question.py) · [Travel expense rules](app/domestic_expense.py)
 
-1. **Prepare candidates.** When labels and values can be read directly from the source, JT uses that text. For language-model tasks, OpenVINO GenAI runs Qwen2.5-7B-Instruct INT4 on the CPU and requests structured output. JT checks its structure and resolves references against the source version and location. Vision-generated descriptions are identified as interpretations of the image. [Reading adapter](app/adapters/local_ov.py) · [Evidence resolution](app/adapters/source_locations.py)
-2. **Confirm facts and approve conditions.** A case can include up to ten originals. When values disagree, the reviewer can inspect both originals. When a procedure and a recording call for different actions under the same condition, JT blocks the automatic draft so a person can select the condition to apply. Approval is tied to the particular proposal and source versions. [Case confirmation](app/case_intake.py) · [Approval](app/responsible_approval.py) · [Source-conflict test](verify-source-conflict.py)
-3. **Apply the approved version.** The engine evaluates approved conditions in priority order using confirmed facts and the starting state. An unknown at the priority being evaluated or conflicting actions at that priority sends the case to review. JT records the decision, matched rules and supporting evidence. This stage makes zero model calls. [Approved execution](app/approved_execution.py) · [Condition evaluation](app/core/models.py)
+## Approval and case evaluation
 
-### How the travel demo selects a policy line
+- **Drafting and approval.** The on-device model also assists with field extraction and drafting decision criteria. The application can read explicit labels and values directly from the source. Staff review the draft alongside the originals. Approval is tied to the proposal and the source versions reviewed. [Approval logic](app/responsible_approval.py)
+- **Rule evaluation.** The engine evaluates the approved rules in priority order using confirmed case facts and the initial state. It holds the case if a required value is unknown or actions conflict at the same priority. This step makes no language model calls. [Execution](app/approved_execution.py) · [Evaluation logic](app/core/models.py)
+- **Checking two originals.** This feature supports a single approved rule requiring equality across all paired fields. It checks document presence, case identity, record validity and field equality separately. For example, a matching identifier does not trigger a routing proposal when the record shows a completed cancellation. [Field mapping](app/original_bindings.py) · [Record validity](app/review_validity.py) · [Revision history](app/original_cases.py)
 
-1. OpenVINO reads the two hotel folios and returns the employee card payment amount and settlement status for each. A missing amount is represented as null.
-2. JT checks those values against the original lines and the confirmed case facts, then applies the original procedure. It returns policy line 6 for Rei Noboru (JP-002) and line 4 for Ei Ai (JP-003), with the quotation and source version. [Verification and line selection](app/domestic_question.py) · [Rule evaluation](app/domestic_expense.py)
+## Storage and review
 
-For dictation, Whisper Base (whisper.cpp) transcribes the operator’s speech. The operator reviews the text before submitting the explanation. [Dictation implementation](app/local_voice.py)
+The SE100 stores originals and decision records locally. At startup, the application verifies all registered originals and processed media. During operation, it rechecks new or changed files before saving changes and during readiness checks. If it detects an inconsistency in the ledger or originals, it stops accepting new work. [Storage checks](app/storage/workspace_guard.py)
 
-## Storage and comparison
-
-The default data directory is `~/.local/share/jt-se100-workspace/`. JT stores originals in `blobs/` and workspace versions, unfinished case reviews, approvals and decisions in `state.json`. State updates use file locking and atomic replacement. Earlier decisions retain their original evidence. Replacing active material requires a fresh approval against the new version. [Storage](app/storage/repository.py) · [Saving and resuming a case](app/case_read_jobs.py) · [Source-revision test](verify-source-revision.py)
-
-The before-and-after comparison checks that the cases, input data, execution settings and source versions are compatible. The service can answer “Why was Sam’s claim on hold?” and “How much did Sam claim?” directly from saved records. The physical SE100 returned the Japanese queries in 94 ms and 91 ms, respectively. These timings measure service responses for a saved comparison. Reading new material involves a separate processing path. [Comparison checks](app/comparison.py) · [Question handling](app/comparison_answer.py) · [Verification](VERIFICATION.md)
+Replacing a procedure requires approval of the criteria for the new version. Prior decisions retain references to the versions and originals used at the time. When the application can identify a claim amount or hold reason directly in a saved comparison, it answers the query without invoking the language model. [Comparison](app/comparison.py) · [Record lookup](app/comparison_answer.py)

@@ -1,4 +1,5 @@
 """Resume accepted SE100 case reads from the saved workspace and its original files."""
+import os
 import threading
 import time
 from uuid import uuid4
@@ -31,6 +32,22 @@ class CaseReads:
         self.lock = threading.Lock()
         self.scheduled = set()
 
+    def recover(self, draft, workspace):
+        # Never invent an owner or promote a session to read holdout data.
+        # Only a completed upload linked to this workspace is eligible.
+        if (not workspace or not dispatchable(draft, time.time())
+                or workspace.get('workspace_id') != draft['workspace_id']
+                or draft['case_draft_id'] not in workspace.get('case_draft_ids', [])):
+            return
+        owner = workspace.get('owner')
+        if not owner:
+            return
+        secret = os.environ.get('JT_ADMIN_SECRET')
+        admin = bool(secret and owner == 'admin:' + digest(secret)[:24])
+        if not admin and (draft.get('split') != 'dev' or owner.startswith('admin:')):
+            return
+        self.schedule(draft, {'owner': owner, 'admin': admin})
+
     def lookup(self, wid, did, ctx):
         draft = self.service.owned('case_drafts', did, ctx)
         if draft['workspace_id'] != wid or not draft.get('blob_ready'):
@@ -60,6 +77,8 @@ class CaseReads:
             ws, draft = values[wk], values[dk]
             clock = time.time()
             if (not ws or ws['owner'] != ctx['owner'] or not draft or draft['workspace_id'] != wid
+                    or did not in ws.get('case_draft_ids', []) or draft.get('case_draft_id') != did
+                    or (draft.get('split') != 'dev' and not ctx['admin'])
                     or not dispatchable(draft, clock)):
                 return None
             if draft['domain_version'] != ws['version']:

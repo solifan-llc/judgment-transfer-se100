@@ -4,16 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>出張経費精算デモ | Judgment Transfer</title>
-  <link rel="stylesheet" href="/assets/domestic-expense.css?v=se100.40">
+  <link rel="stylesheet" href="/assets/domestic-expense.css?v=se100.54">
   <link rel="stylesheet" href="/assets/domestic-question.css?v=se100.36">
-  <script src="/assets/domestic-expense.js?v=se100.40" defer></script>
+  <script src="/assets/domestic-expense.js?v=se100.54" defer></script>
   <script src="/assets/domestic-question.js?v=se100.39" defer></script>
   <script src="/assets/domestic-statement.js?v=se100.36" defer></script>
 </head>
 <body>
 <header class="mast">
-  <a href="/?lang=ja" class="brand" aria-label="Judgment Transfer ホーム"><img src="/assets/brand/jt-logo.png" alt="Judgment Transfer"></a>
-  <a href="/?lang=ja" class="back">業務画面に戻る</a>
+  {% set workspace_language = 'en' if request.args.get('lang') == 'en' else 'ja' %}
+  <a href="/?lang={{ workspace_language }}" class="brand" aria-label="Judgment Transfer ホーム"><img src="/assets/brand/jt-logo.png" alt="Judgment Transfer"></a>
+  <a href="/?lang={{ workspace_language }}" class="back">業務画面に戻る</a>
 </header>
 <main>
   <header class="intro">
@@ -98,9 +99,9 @@
     <details class="workbook">
       <summary>教材を通常の業務画面で使う</summary>
       <p>同じ手順書を通常の業務画面に開きます。「業務を整理する」で機内AIが原文を読みます。</p>
-      <div class="workbook-actions"><button class="secondary" id="workspace-open" type="button">この手順書を機内AIで検証する</button><a href="/demo/domestic-expense/materials.zip" download>実演用の原本一式を保存</a><a href="/assets/demo/jp-travel-stage-guide.pdf" target="_blank" rel="noopener">発表進行表を開く（PDF）</a></div>
+      <div class="workbook-actions"><button class="secondary" id="workspace-open" type="button">この手順書を機内AIで検証する</button><a href="/demo/domestic-expense/materials.zip" download>実演用の原本一式を保存</a><a href="/assets/demo/jp-travel-stage-guide.pdf?v=se100.54" target="_blank" rel="noopener">デモの操作ガイドを開く（PDF）</a></div>
     </details>
-    <footer class="footer"><p>架空の原本と、あらかじめ用意した判断条件を使用します。経費の最終承認は上長が行います。</p><button id="reset-open" type="button" class="text-btn">このデモを最初から試す</button></footer>
+    <footer class="footer"><p id="approval-reminder">経費精算の可否は、引き続き上長が判断します。</p><button id="reset-open" type="button" class="text-btn">このデモを最初から試す</button></footer>
   </div>
 </main>
 <dialog id="pair-view" class="pair-dialog" aria-labelledby="pair-heading">

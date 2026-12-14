@@ -8,13 +8,29 @@ from flask import abort, jsonify, render_template, request, send_file, url_for
 
 
 CONTENT = json.loads((Path(__file__).parent / 'help_content.json').read_text(encoding='utf-8'))
+DEMO_MATERIALS = Path(__file__).parent / 'fixtures' / 'demo_materials'
 LANGUAGES = {'ja': 'ja', 'en': 'en'}
-WORKSPACE = 'https://judgment-transfer-unql76xapq-an.a.run.app/'
 
 
 def register(app, *, on_device=False, version=None, voice=None):
     if on_device:
         import help_se100
+
+        demo_materials = json.loads((DEMO_MATERIALS / 'kits.json').read_text(encoding='utf-8'))
+        local_kits = {
+            lang: {
+                key: {
+                    **sample[lang],
+                    'pdf_kit': True,
+                    'documents': {
+                        identifier: {**doc, 'label': doc['label'][lang]}
+                        for identifier, doc in sample['documents'].items()
+                    },
+                }
+                for key, sample in demo_materials.items()
+            }
+            for lang in LANGUAGES
+        }
     template = 'jt_se100_help.html' if on_device else 'jt_help.html'
     def language():
         return LANGUAGES.get(request.args.get('lang'), 'en')
@@ -25,7 +41,10 @@ def register(app, *, on_device=False, version=None, voice=None):
         return CONTENT[lang]['kits'][kit]['download']
 
     def context(lang):
-        return {'lang': lang, **CONTENT[lang], 'workspace': url_for('home', lang=lang) + '#workbench',
+        data = CONTENT[lang].copy()
+        if on_device:
+            data['kits'] = {**local_kits[lang], **data['kits']}
+        return {'lang': lang, **data, 'workspace': url_for('home', lang=lang) + '#workbench',
                 'kit_archive_name': archive_name, 'on_device': on_device,
                 'local_voice': bool(voice and voice.ready)}
 
@@ -106,8 +125,8 @@ def register(app, *, on_device=False, version=None, voice=None):
         data, item = starter(kit)
         return render_template(template, **data, topic='starter-kits', kit=kit, item=item)
 
-    def attachment(raw, name, mimetype):
-        return send_file(io.BytesIO(raw), mimetype=mimetype, as_attachment=True, download_name=name)
+    def attachment(raw, name, mimetype, *, inline=False):
+        return send_file(io.BytesIO(raw), mimetype=mimetype, as_attachment=not inline, download_name=name)
 
     @app.get('/help/starter-kits/<kit>/files/<key>')
     def help_kit_file(kit, key):
@@ -115,6 +134,9 @@ def register(app, *, on_device=False, version=None, voice=None):
         document = item['documents'].get(key)
         if document is None:
             abort(404)
+        if item.get('pdf_kit'):
+            return attachment((DEMO_MATERIALS / document['asset']).read_bytes(), document['filename'],
+                              'application/pdf', inline=request.args.get('preview') == '1')
         return attachment(document['text'].encode('utf-8'), document['filename'], 'text/plain')
 
     @app.get('/help/starter-kits/<kit>/download')
@@ -122,25 +144,28 @@ def register(app, *, on_device=False, version=None, voice=None):
         data, item = starter(kit)
         ja = data['lang'] == 'ja'
         guide = '00_はじめに.html' if ja else '00_Start_Here.html'
-        cases = '04_初めて試す案件.html' if ja else '04_New_Cases.html'
-        answers = '05_想定判断.html' if ja else '05_Expected_Decisions.html'
-        entries = {}
-        for document in item['documents'].values():
-            entries[document['folder'] + '/' + document['filename']] = document['text']
-        if on_device:
-            data['workspace'] = url_for('home', lang=data['lang'], _external=True) + '#workbench'
+        if item.get('pdf_kit'):
+            notes = [item['title'], item['intro']]
+            for heading, paragraphs in item['steps']:
+                notes.extend((heading, *paragraphs))
+            entries = {
+                document['filename']: (DEMO_MATERIALS / document['asset']).read_bytes()
+                for document in item['documents'].values()
+            }
+            entries['00_はじめに.txt' if ja else '00_Start_Here.txt'] = '\n\n'.join(notes)
         else:
-            data['workspace'] = WORKSPACE + '?lang=' + data['lang'] + '#workbench'
-        entries[guide] = render_template('jt_kit_offline.html', **data, item=item,
-                                         view='guide', guide=guide, cases=cases, answers=answers)
-        entries[cases] = render_template('jt_kit_offline.html', **data, item=item,
-                                         view='cases', guide=guide, cases=cases, answers=answers)
-        entries[answers] = render_template('jt_kit_offline.html', **data, item=item,
-                                           view='answers', guide=guide, cases=cases, answers=answers)
+            cases = '04_初めて試す案件.html' if ja else '04_New_Cases.html'
+            answers = '05_想定判断.html' if ja else '05_Expected_Decisions.html'
+            entries = {doc['folder'] + '/' + doc['filename']: doc['text']
+                       for doc in item['documents'].values()}
+            data['workspace'] = url_for('home', lang=data['lang'], _external=True) + '#workbench'
+            for name, view in ((guide, 'guide'), (cases, 'cases'), (answers, 'answers')):
+                entries[name] = render_template('jt_kit_offline.html', **data, item=item,
+                                                view=view, guide=guide, cases=cases, answers=answers)
         buffer = io.BytesIO()
         with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as archive:
             for name, body in sorted(entries.items()):
                 entry = ZipInfo(name)
                 entry.compress_type = ZIP_DEFLATED
-                archive.writestr(entry, body.encode('utf-8'))
+                archive.writestr(entry, body.encode('utf-8') if isinstance(body, str) else body)
         return attachment(buffer.getvalue(), archive_name(kit, data['lang']), 'application/zip')

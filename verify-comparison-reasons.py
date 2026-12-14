@@ -66,11 +66,11 @@ def main():
         for q, lang in (('補足を承認したのは誰ですか？','ja'), ('Who approved the guidance?', 'en')):
             signer = ask(q, lang)
             assert signer['method']=='record_lookup' and signer['trace_id'] is signer['model_version'] is None, signer
-            assert 'Shinji Okada' in signer['answer'] and '2026-10-16 06:20 UTC' in signer['answer'], signer
+            assert 'Expense reviewer' in signer['answer'] and '2026-10-16 06:20 UTC' in signer['answer'], signer
             assert client.get(signer['approval']['href'].split('#')[0]).status_code==200
         for a in ({}, {**sam['approval'],'href':''}, {**sam['approval'],'version':100}):
             result=answer(service,{**template,'question':'補足を承認したのは誰ですか？'},ctx,([{**sam,'approval':a}],1,*comparison[2:]))
-            assert 'Shinji Okada' not in result['answer'] and result['approval'] is None, result
+            assert 'Expense reviewer' not in result['answer'] and result['approval'] is None, result
         for key, value in [('facts_verified',False), ('paired_reason_verified',False), ('sources',[])]:
             row = {**sam,key:value}
             result = answer(service,{**template,'question':'Samの保留理由は'},ctx,([row],1,*comparison[2:]))

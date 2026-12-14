@@ -52,6 +52,23 @@ def travel():
     return pack['cases'], baseline, approved(draft, 'デモ教材・担当者の補足'), documents
 
 
+# The labels follow the language of Help. The numbered original lines stay verbatim.
+CLAIM_NAMES_EN = {'JP-001': 'Terumi In', 'JP-002': 'Noboru Rei',
+                  'JP-003': 'Ai Ei', 'JP-004': 'Eiji Shinku'}
+DOCUMENTS_EN = {'claim': 'Travel expense claim', 'trip': 'Travel authorization',
+                'receipt': 'Hotel receipt', 'folio': 'Hotel folio',
+                'policy': 'Domestic travel lodging procedure',
+                'supplement': 'Expense reviewer’s explanation'}
+
+
+def travel_title(key, lang):
+    if lang == 'ja':
+        return travel()[3][key]['title']
+    person, _, kind = key.rpartition('-')
+    label = DOCUMENTS_EN[kind]
+    return (label + ' · ' + CLAIM_NAMES_EN[person] if person else label) + ' (Japanese original)'
+
+
 def source_views(context):
     entries = {}
     for key, topic in context['topics'].items():
@@ -60,7 +77,7 @@ def source_views(context):
                 'blocks': [('line', p) for p in part['paragraphs']],
                 'page': key, 'section': part['id']}
     for key, doc in travel()[3].items():
-        entries[digest(key)[:32]] = {'title': doc['title'],
+        entries[digest(key)[:32]] = {'title': travel_title(key, context['lang']), 'original_lang': 'ja',
             'blocks': [('line', f'{i}. {p}') for i, p in enumerate(doc['lines'], 1)],
             'page': 'compare', 'section': 'travel-samples'}
     return entries
@@ -99,7 +116,7 @@ def answer(query, context):
             selected = spec.get('paragraphs')
             paragraphs = part['paragraphs'] if selected is None else [part['paragraphs'][i] for i in selected]
             refs = [source_link(spec['source'], part['title'], lang, answer=key)]
-            refs.extend(source_link(doc_id, travel()[3][doc_id]['title'], lang, answer=key)
+            refs.extend(source_link(doc_id, travel_title(doc_id, lang), lang, answer=key)
                         for doc_id in spec.get('originals', []))
             match.update(answer='\n\n'.join(paragraphs), sources=refs)
         matches.append(match)
@@ -111,7 +128,7 @@ def scenario_catalog(lang):
     cases, _, _, _ = travel()
     fields = [
         {'id': 'claim_case', 'label': localized('試したい案件', 'Sample claim', lang),
-         'options': [{'value': case['id'], 'label': case['name']} for case in cases]},
+         'options': [{'value': case['id'], 'label': localized(case['name'], CLAIM_NAMES_EN[case['id']], lang)} for case in cases]},
         {'id': 'claim_amount', 'label': localized('宿泊費申請額', 'Claim amount', lang),
          'options': [{'value': key, 'label': localized(ja, en, lang)}
                      for key, (_, ja, en) in CLAIM_OPTIONS.items()]}
@@ -146,7 +163,7 @@ def scenario(params, lang):
     refs = dict.fromkeys(item['document_id'] for decision in (after, before)
                          for field in ('refs', 'case_refs') for item in decision[field]
                          if item['document_id'] in documents)
-    sources = [source_link(key, documents[key]['title'], lang, case=case_id) for key in refs]
+    sources = [source_link(key, travel_title(key, lang), lang, case=case_id) for key in refs]
     before_answer = localized(before['label'], OUTCOMES_EN[before['action_id']][0], lang)
     after_answer = localized(after['label'], OUTCOMES_EN[after['action_id']][0], lang)
     reason = localized(f'申請額 {amount:,}円。' + after['reason'],

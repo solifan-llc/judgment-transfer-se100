@@ -144,3 +144,12 @@ main[data-stage="3"] .compare-detail{margin-top:12px;margin-bottom:20px}
 @media(max-width:560px){
   .same-amount-comparison:not([hidden]){align-items:flex-start;flex-direction:column;gap:8px}
 }
+
+/* Preserve all four applicants on a small projector without stranding kana. */
+.board-decision,.board-description{text-wrap:balance;line-break:strict}
+@media(min-width:941px) and (max-width:1080px){
+  main{padding-inline:clamp(16px,2vw,22px)}
+  #case-board{gap:9px}
+  .claim-tile{padding-inline:10px}
+  .board-decision{font-size:clamp(.9375rem,1.57vw,1rem)}
+}

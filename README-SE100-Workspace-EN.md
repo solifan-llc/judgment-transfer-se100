@@ -1,94 +1,41 @@
-# Use the SE100 workspace
+# Judgment Transfer for SE100 · A guide for reviewers
 
-[日本語](README-SE100-Workspace-JA.md) · [English overview](README_en.md) · [Installation and updates](README-SE100-Application-EN.md)
+[Overview](README_en.md) · [Architecture](ARCHITECTURE.md)
 
-## Open JT from Windows
+**What does an experienced reviewer still need to check after reading the procedure?** Start with two cases that look alike but require different actions. They can reveal which conditions need documenting and where a person needs to intervene.
 
-Start the SE100 and connect Windows to a LAN that can reach its SSH service. Windows can use Wi-Fi on that LAN. The service works without internet access. Install the Windows OpenSSH Client and open PowerShell in the folder containing the supplied `Open-SE100-JT.cmd`. Replace the two values with the device’s address and SSH username.
+## Compare two hotel claims
 
-```powershell
-$env:JT_SE100_HOST = 'se100-hostname-or-ip'
-$env:JT_SE100_USER = 'your-ssh-user'
-.\Open-SE100-JT.cmd
-```
+Select **Open the SE100 travel expense demo**. The walkthrough is in Japanese.
 
-After SSH connects, the launcher opens JT in Japanese. Choose the English link below to switch. Keep the PowerShell window that owns the tunnel open. If it closes, run the three lines again from the same folder. To reopen saved work, use the same browser profile and original address. [Open in English](http://localhost:8090/?lang=en) · [日本語で開く](http://localhost:8090/?lang=ja)
+1. **4人の申請 · Four claims** — Compare the hotel statements for Noboru Rei and Ai Ei. Both show ¥18,600 paid in full. Look for the cardholder’s name, the amount the employee paid and confirmation that the payment went through.
+2. **担当者の補足 · Reviewer’s explanation** — Compare the procedure with the reviewer’s explanation. In the demo, select **補足条件を承認して、同じ申請を確かめる** to approve the additional conditions and check the same four claims.
+3. **判断の変化 · What changed** — Only Rei’s claim moves to the manager for approval. Ei still needs to supply a payment record showing the amount paid personally. The manager decides whether to approve reimbursement.
 
-## Use the practice materials and recorded examples
+To work through the same procedure with the on-device model, expand **教材を通常の業務画面で使う** near the bottom of the page and select **この手順書を機内AIで検証する**.
 
-“Try with sample files” offers “Meeting-room key return” and “Invoice routing for approval”. Each includes a procedure, an expert explanation and cases to test. The starting page in each Japanese or English practice ZIP contains a link back to the JT instance that supplied the download. If you switch instances, download the pack from the new instance. Help covers adding materials, approving conditions, comparing results and reopening saved work.
+## Document your own workflow
 
-The four-claim expense comparison opens a record originally saved on Google Cloud and bundled on the SE100. Ask why Sam’s claim was held or how much Sam claimed to see the saved decision or amount and its source. Questions about the number of changed cases can also be answered from the saved comparison. Reading new material uses a separate inference path. You can stop waiting for a local inference response and resend a question after a connection failure. “Explore all examples” also opens invoice routing, inquiry routing and the expense handover walkthrough.
+For this example, choose **Try with sample files** and open **Services agreement and November invoice**. The agreement begins on November 16 at ¥90,000 per month. The invoice shows ¥45,000 before tax.
 
-## Help and dictation
+1. **Define the decision.** Select **Use my own workflow**, then **New workspace**. Describe a specific question, such as “What should we check before routing the November invoice for approval?”
+2. **Add the source material.** Under **Materials and explanation**, add the agreement and the invoice. Select **Organize the work**. Open the cited passages to distinguish what the documents establish from what a reviewer needs to explain.
+3. **Explain the checks.** For example, “For this agreement, divide the monthly fee by the number of calendar days in the billing month. Include both the first and last days of the billing period. Round the prorated amount down to the nearest yen.” Select **Add explanation**, then **Organize the work** again. The 15 days of service in a 30-day month explain the ¥45,000 charge. Record whom to contact and what to request if delivery is still unconfirmed.
+4. **Review and approve the conditions.** Check the proposed conditions and exceptions against the agreement and the reviewer’s explanation. Once the designated approver approves this version, test it on individual cases.
 
-**Ask JT** answers questions about procedures and decisions and opens the sources it cites. **Try a case** lets you change a fact and inspect the resulting action.
+## Test the approved conditions
 
-Select **Voice input** in the task owner's explanation field or the Help question field. Choose Japanese or English and record for up to 45 seconds. The SE100 transcribes the recording. You can edit the text before adding the explanation or sending the question. [Prepare the voice model and libraries](README-SE100-Application-EN.md#prepare-a-new-installation)
-
-## Run your own workflow
-
-1. Describe the decision you want to support. Add procedures, recordings and the task owner’s explanation. Select “Organize the work”.
-2. Check the proposed conditions and exceptions against cited text, pages or recording timestamps. When written and recorded instructions differ, the reviewer selects which condition to use.
-3. The reviewer checks the conditions and the designated approver approves that version. JT applies the approved version to new cases.
-4. Add up to ten original files for one new case. Reopen the same workspace to follow a queued or running read. Select “Review this case” and check the suggestions against the originals. If values conflict, open both sources. Leave any value you cannot confirm blank. A required value that remains unknown leads to a hold.
-5. JT saves the case title and unfinished review entries on the SE100. After the saved confirmation appears, reopen the case in the same browser to resume. Tests use confirmed cases. Originals for unfinished cases remain accessible after a test has started.
-6. Compare the expected outcome with JT’s decision, cited evidence and reason for any hold. When an explanation is added and approved, compare the same cases again. When an authoritative source is replaced, review and reapprove the revised conditions. History links each earlier decision to the version and originals used at the time.
-
-| Material | Per-file limits |
+| Goal | Action |
 | --- | --- |
-| TXT | UTF-8, up to 1 MiB |
-| PDF | Unencrypted PDF with extractable text, 1–100 pages, up to 5 MiB |
-| PNG or JPEG | Up to 2 MiB and 16 million pixels |
-| MP4 | Video track required, up to 60 seconds and 10 MiB |
+| Compare a new case with your own judgment | Select **Check a new case**. Enter the facts, the action you expect and your reasons. Compare your judgment with the result and the evidence cited. |
+| See what the explanation changed | Select **Try the original instructions**. Review and approve the guidance based on the reviewer’s explanation. Select **Try the same cases with the guidance** to identify which actions changed and why. |
+| Compare two original documents | Under **Check case originals**, choose both originals for the same case and select **Save and check originals**. If the result is **Needs review**, check both source passages for any conflicting or unconfirmed fields. A matching identifier alone does not resolve a cancellation or expired validity period. |
 
-For a scanned PDF with no extractable text, upload the relevant page as PNG or JPEG. Workflow materials allow 30 files and 100 MiB combined. Case evidence allows ten files per case and 20 MiB per submission, with up to 100 cases and 100 MiB per workspace. Long procedures are reviewed and drafted in sections. A case read accepts up to 11,000 characters and 220 passages. OCR reads text in images. Recordings use on-screen text and time-aligned speech. Compare extracted observations with the original material before confirming them.
+- **Amend a case.** Open the latest revision and select the corrected document. Earlier originals and results remain available in the history. Select **Start another case** for a separate application.
+- **Recheck a case.** When **Recheck required** appears, open the latest revision and select **Recheck saved originals**. If the governing procedure changes, organize the materials again and request approval for the revised conditions.
 
-## Check service status
+## Get help, dictate text and resume work
 
-Run these on the SE100. The health endpoint reports the running version, mode and code identifier. Readiness checks storage and model files, and reports separate text, image and video capabilities. The [installation guide](README-SE100-Application-EN.md) covers functional tests that also exercise inference.
-
-```bash
-systemctl status jt-se100-workspace --no-pager
-curl -fsS --unix-socket /run/jt-se100-workspace/jt.sock http://localhost/api/v1/health
-curl -fsS --unix-socket /run/jt-se100-workspace/jt.sock http://localhost/api/v1/readiness
-```
-
-A service enabled at boot starts when the SE100 restarts. If you previously used a temporary service, change to the **actual installed application directory**, run the following, then reconnect from Windows. An installation updated in place may still be named after its first version.
-
-```bash
-test -f ./launch-workspace.sh &&
-  { systemctl is-active --quiet jt-se100-workspace || sudo systemd-run \
-      --unit=jt-se100-workspace --collect --property=PrivateNetwork=yes \
-      --property=RuntimeDirectory=jt-se100-workspace --property=RuntimeDirectoryMode=0700 \
-      --uid="$(id -un)" /usr/bin/bash "$PWD/launch-workspace.sh"; }
-```
-
-<a id="backup"></a>
-
-## Back up and restore workspace data
-
-The default data directory is `~/.local/share/jt-se100-workspace`. It holds originals, approvals, decision history and the key used to verify signed browser cookies. The cookies themselves reside in the browser. Store backups under the same access controls as the originals. If the service has a custom `JT_DATA`, use that actual directory in the commands below.
-
-After users finish their work, identify the directory of the **running standard service** with `systemctl show jt-se100-workspace -p ExecStart --no-pager`. The following block stops the service and creates a backup on the SE100.
-
-```bash
-(
-  set -eu
-  umask 077
-  data="${JT_DATA:-$HOME/.local/share/jt-se100-workspace}"
-  backup_dir="$HOME/jt-se100-backups"
-  test -d "$data"
-  sudo systemctl stop jt-se100-workspace
-  mkdir -p -m 700 "$backup_dir"
-  cd "$backup_dir"
-  archive="$(mktemp jt-workspace-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar.gz)"
-  tar -C "$data" -czf "$archive" .
-  sha256sum "$archive" > "$archive.sha256"
-  sha256sum -c "$archive.sha256"
-)
-```
-
-Bring the service back up. For a persistent service, run `sudo systemctl start jt-se100-workspace`. For a temporary service, use the start command in “Check service status” from the original installation directory. Copy both the archive and its matching `.sha256` file to another protected location.
-
-On a replacement device, provision the same application version and model files. Restore as the service user. In the archive directory, run `sha256sum -c ARCHIVE.tar.gz.sha256` with the actual filename. With JT stopped, extract into a new empty directory. Move aside any existing data directory before putting the restored directory at the service’s data path. After startup, use the original Windows browser profile and URL to check the workspace list, approval history, decisions and their original evidence.
+- Open **Ask JT** in Help to ask about a procedure and follow the references in the answer.
+- Choose **Voice input**, select Japanese or English and describe how you make the decision. Select **Stop & transcribe** to transcribe on the SE100. Check names and amounts, then select **Insert into field** before adding the explanation or submitting the question.
+- Open **Saved workspaces** to resume work and revisit the reasons for earlier decisions.

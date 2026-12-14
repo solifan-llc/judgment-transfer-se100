@@ -108,7 +108,7 @@ window.JTJaWorkflow = {
   "Read complete. Check each fact, its evidence and the starting state, then confirm the case.": "読み込みました。事実・根拠・開始時の状態を確認して案件を保存してください。",
   "Describe the situation for this example case.": "案件の状況を記入してください。",
   "Case saved. Add another, or try the original instructions.": "案件を保存しました。別の案件を追加するか、元の手順で試せます。",
-  "Fictional example": "架空の例",
+  "Sample workflow": "試用中の業務",
   "Your own work": "登録した業務",
   "Instructions changed": "手順変更あり",
   "Draft conditions ready for review": "条件案の確認待ち",

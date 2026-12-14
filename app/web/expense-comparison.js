@@ -315,6 +315,10 @@ window.JTExpenseComparison = (() => {
   }
   function matches(domain) {
     const saved=window.JT_DEMO_EVIDENCE;
+    if (!saved && document.body?.dataset.onDevice === '1') {
+      return ['8f1a28de183aebad5e19d97bcfab8b67366b30c61b9394db1a553fe3491e415b',
+        'e9f543019a438e2cf63bd943df3e136921b340fe1572a2bf2efb4fa5b1db0beb'].includes(domain?.source_hashes?.expense_sop);
+    }
     return Boolean(saved?.source_hash && domain?.source_hashes?.[saved.source_id] === saved.source_hash);
   }
   const openEvidence = (host, caseId, part) => openViews.get(host)?.openEvidence(caseId, part) || false;

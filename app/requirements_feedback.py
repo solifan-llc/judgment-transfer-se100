@@ -11,7 +11,9 @@ def citation_hint(path,ref,sources):
     if not source:return hint
     hint.update(source_id=source['source_id'],source_type=source['mime'])
     locator=ref.get('locator','')
-    if isinstance(locator,str) and re.fullmatch(r'(?:line:\d{1,8}(?:-\d{1,8})?|page:\d{1,6}|image:1|human:1|seconds:[0-9.]{1,9}-[0-9.]{1,9})',locator):
+    if isinstance(locator,str) and re.fullmatch(
+            r'(?:line:\d{1,8}(?:-\d{1,8})?|(?:layout-)?page:\d{1,6}(?:#\d{1,7})?|image:1|human:1|seconds:[0-9.]{1,9}-[0-9.]{1,9})',
+            locator):
         hint['rejected_locator']=locator
     return hint
 

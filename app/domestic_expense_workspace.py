@@ -48,7 +48,7 @@ def register_workspace_routes(app, service, mutation):
                 sid = 'src_domestic_expense_policy'
                 if not service.repo.get('sources', wid + '-' + sid):
                     service.add_source(wid, doc['title'] + '.txt', original_bytes(doc),
-                                       'text/plain', ctx, source_id=sid)
+                                       'text/plain', ctx, initial_id=sid)
                 service.repo.put(*key, {'workspace_id': wid})
         service.workspace(wid, ctx)
         return {'workspace_id': wid, 'url': url_for('home', lang='ja', review_workspace=wid,

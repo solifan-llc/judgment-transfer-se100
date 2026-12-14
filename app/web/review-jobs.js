@@ -41,6 +41,10 @@ window.JTReviewJobs = (() => {
     return Boolean(work && hashes && work.sources.length === Object.keys(hashes).length &&
       work.sources.every(s => hashes[s.source_id] === s.version_hash));
   }
+  function currentPolicy(review) {
+    return review?.evidence_policy === 'original-passages-v8' && (!review.validity_day ||
+      review.validity_day === new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10));
+  }
   function controller(ports) {
     let workspaceId = null, job = null, timer = null, generation = 0, warning = false, verified = false;
     let resolving = false, submitting = 0, submitKey = null, pinned = null, archived = null;
@@ -51,7 +55,7 @@ window.JTReviewJobs = (() => {
       ports.paint(null, false, false);
     }
     function matchesInput(goal) {
-      return job && (goal || ports.workspace()?.goal) === job.goal && sameSources(ports.workspace(), job.source_hashes);
+      return job && job.current_revision !== false && (goal || ports.workspace()?.goal) === job.goal && sameSources(ports.workspace(), job.source_hashes);
     }
     function locked(goal) {
       return matchesInput(goal) && (pending.has(job.status) || job.status === 'failed' && job.error?.retryable !== true);
@@ -64,7 +68,8 @@ window.JTReviewJobs = (() => {
       timer = setTimeout(() => { timer = null; check(token); }, delay + Math.floor(Math.random() * 1000));
     }
     function savedResult(work, record) {
-      return Boolean(record.result_trace_id && work?.requirements_review?.trace_id === record.result_trace_id &&
+      return Boolean(currentPolicy(work?.requirements_review) && record.result_trace_id &&
+        work.requirements_review.trace_id === record.result_trace_id &&
         work.requirements_review.goal === record.goal && sameSources(work, record.source_hashes) &&
         sameSources(work, work.requirements_review.source_hashes));
     }
@@ -164,5 +169,5 @@ window.JTReviewJobs = (() => {
     }
     return {select, reset, submit, locked, wake, paint, get job(){return job;}};
   }
-  return {controller, remembered, returnURL, validWorkspace:id => widPattern.test(id), pending:status => pending.has(status)};
+  return {controller, currentPolicy, remembered, returnURL, validWorkspace:id => widPattern.test(id), pending:status => pending.has(status)};
 })();

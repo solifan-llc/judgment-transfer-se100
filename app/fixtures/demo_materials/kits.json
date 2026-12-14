@@ -1,0 +1,54 @@
+{
+  "hotel-pdf": {
+    "documents": {
+      "procedure": {"asset": "travel_procedure.pdf", "filename": "国内出張の宿泊費確認手順.pdf", "group": "procedure", "label": {"ja": "国内出張の宿泊費確認手順", "en": "Domestic travel lodging procedure"}},
+      "receipt": {"asset": "hotel_receipt.pdf", "filename": "ホテル領収書.pdf", "group": "cases", "label": {"ja": "ホテル領収書（麗 登・11月27日）", "en": "Hotel receipt (Noboru Rei, Nov 27)"}}
+    },
+    "ja": {
+      "title": "国内出張の宿泊費",
+      "intro": "11月27日発行のTOMO HOTEL 大阪の領収書（18,600円）と手順書を使い、社内の決裁へ回す前に確認することを整理します。4人の実演とは別の宿泊分です。",
+      "scope": "日本語のPDF 2点",
+      "steps": [
+        ["手順書と領収書を取り込む", ["「試用を始める（別タブ）」を開き、「新しい業務」でこの2点を追加します。「担当者は何を確かめれば、この申請を社内の決裁へ回せるか」と入力し、「業務を整理する」を選びます。"]],
+        ["宛名と支払の根拠を照合する", ["麗 登さん宛ての領収書には、2026年11月27日、18,600円、クレジットカードと記載されています。申請者本人のカードでいくら支払ったか、決済が完了しているかは、精算明細などで確認します。"]],
+        ["担当者の確認方法を記録する", ["宿泊者と日付を出張承認票と照合します。本人の支払額と決済完了が確認できるまで保留し、必要な明細を申請者に依頼します。書類確認が済んだら上長へ回し、経費精算の可否は、引き続き上長が判断します。", "普段の確認方法を「業務担当者はどう判断していますか。」に入力し、「説明を追加する」を選んでから再び業務を整理します。"]]
+      ]
+    },
+    "en": {
+      "title": "Domestic travel lodging",
+      "intro": "Use the procedure and the ¥18,600 receipt issued by TOMO HOTEL Osaka on November 27 to check what is needed before approval. This stay is separate from the four-person demo.",
+      "scope": "2 PDFs in Japanese",
+      "steps": [
+        ["Add the procedure and receipt", ["Open a new workspace and add both PDFs. Ask what the reviewer needs to verify before sending the claim for approval, then select Organize workflow."]],
+        ["Check the receipt against the payment record", ["The receipt is addressed to Noboru Rei and shows ¥18,600 on November 27, 2026, paid by credit card. Use the folio or another payment record to verify the employee’s own payment amount and that it was settled."]],
+        ["Record the reviewer’s checks", ["Match the guest and dates against the travel authorization. Hold the claim and request the supporting record when the employee’s payment is unverified. The manager decides whether to approve reimbursement.", "Add those checks as the reviewer’s explanation and organize the workflow again."]]
+      ]
+    }
+  },
+  "contract-pdf": {
+    "documents": {
+      "contract": {"asset": "contract.pdf", "filename": "業務委託契約書.pdf", "group": "procedure", "label": {"ja": "個別契約書（なにわ資料合同会社）", "en": "Individual services agreement"}},
+      "invoice": {"asset": "november_invoice.pdf", "filename": "業務委託請求書.pdf", "group": "cases", "label": {"ja": "業務委託請求書（11月度）", "en": "November services invoice"}}
+    },
+    "ja": {
+      "title": "業務委託契約と11月の請求書",
+      "intro": "個別契約書と11月度の請求書を照合し、日割りの基準と承認に回す条件を整理します。",
+      "scope": "日本語のPDF 2点",
+      "steps": [
+        ["個別契約書と請求書を取り込む", ["2点を新しい業務に追加し、「11月度の請求書を承認に回す前に何を確認するか」と入力します。「業務を整理する」を選び、確認事項と原文を見ます。"]],
+        ["金額の根拠を照合する", ["契約先はなにわ資料合同会社、契約期間は2026年11月16日から2027年4月30日、固定月額は90,000円（税抜）です。個別契約書は開始月の日割りを定めています。11月度請求書は小計45,000円、消費税4,500円、税込49,500円です。"]],
+        ["担当者が判断条件を補う", ["「業務担当者はどう判断していますか。」に、次の説明を追加します。", "この契約では、月額を対象月の暦日数で日割りします。請求対象期間の初日と末日の両方を含めます。1円未満は切り捨てます。", "11月分は90,000円 × 15日 ÷ 30日で税抜45,000円です。", "個別契約書の納品完了後の一括請求という記載に照らし、納品完了と請求時期を確認します。日割りの詳細、差額が出た場合の担当・確認先・回答を待つ条件は、担当者の説明で補います。請求書の発行者情報も確認します。"]]
+      ]
+    },
+    "en": {
+      "title": "Services agreement and November invoice",
+      "intro": "Compare the agreement and the November invoice to document proration and the checks required before routing for approval.",
+      "scope": "2 PDFs in Japanese",
+      "steps": [
+        ["Add the agreement and invoice", ["Add both PDFs to a new workspace. Ask what needs to be checked before routing the November invoice for approval. Organize the workflow and review the questions and their sources."]],
+        ["Reconcile the amounts", ["Naniwa Shiryo LLC’s agreement runs from November 16, 2026 through April 30, 2027 at ¥90,000 per month before tax. It requires proration for the first month. The invoice shows ¥45,000 before tax, ¥4,500 tax and ¥49,500 total."]],
+        ["Add the reviewer’s criteria", ["Prorate the monthly fee using the number of calendar days in the month. Include both the start and end dates. Round down to the nearest whole yen.", "The November calculation is ¥90,000 × 15 ÷ 30 = ¥45,000 before tax.", "Check delivery completion and the invoice timing against the agreement’s billing clause. Ask the reviewer to document who checks a discrepancy, whom to contact and when to resume the review. Verify the invoice issuer details."]]
+      ]
+    }
+  }
+}

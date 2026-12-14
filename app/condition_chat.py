@@ -40,6 +40,10 @@ def context(service, workspace):
     hashes = {s['source_id']: s['version_hash'] for s in sources}
     review = workspace.get('requirements_review') or {}
     current_review = review if review.get('source_hashes') == {s['source_id']: s['version_hash'] for s in sources if not s.get('human')} else {}
+    if current_review and service.adapter.mode == 'LOCAL_OV':
+        from review_grounding import current_review as usable_review
+        if not usable_review(current_review):
+            current_review = {}
     revision = {'version': workspace['version'], 'goal': workspace['goal'], 'source_hashes': hashes,
                 'review_trace': current_review.get('trace_id')}
     return sources, current_review, revision

@@ -42,13 +42,26 @@ def case_limit(mode):
     return 100 if mode == 'LOCAL_OV' else 40
 
 
-def secret():
+def secret(guard=None):
     value = os.getenv('JT_SESSION_SECRET')
+    if MODE == 'LOCAL_OV':
+        from storage.workspace_guard import WorkspaceGuard
+        stored = (guard or WorkspaceGuard(DATA)).key
+        if value and value != stored:
+            raise RuntimeError('The configured key differs from the enrolled workspace key.')
+        return stored
     if value: return value
     if MODE == 'LIVE': raise RuntimeError('LIVE requires JT_SESSION_SECRET from Secret Manager.')
     DATA.mkdir(parents=True, exist_ok=True)
     path = DATA / 'local-session-secret'
     if not path.exists():
         import secrets
-        path.write_text(secrets.token_hex(32)); path.chmod(0o600)
-    return path.read_text()
+        from storage.durable_files import write_file
+        try:
+            write_file(path, lambda out: out.write(secrets.token_hex(32)), text=True, replace=False)
+        except FileExistsError:
+            pass
+    value = path.read_text(encoding='utf-8')
+    if not value.strip():
+        raise RuntimeError('The local session key is empty. Restore the saved key.')
+    return value

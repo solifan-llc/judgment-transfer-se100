@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from functools import wraps
+from pathlib import Path
 from urllib.parse import urlencode
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, send_file, session
 from werkzeug.exceptions import HTTPException
@@ -14,7 +15,8 @@ import config
 from core.models import JTError, digest
 from service import Service
 from request_language import select_language, clear_language
-from storage.repository import Blobs, FirestoreRepository, LocalRepository
+from storage.repository import Blobs, FirestoreRepository, LocalRepository, read_original
+from storage.workspace_guard import RECOVERY, StoreUnavailable, WorkspaceGuard
 
 REVIEW_PATH = '/api/v1/requirements/review'
 
@@ -29,9 +31,16 @@ LEGACY_REVIEW_ERROR_STATUS = {
 }
 
 def create_app(repo=None, adapter=None, blobs=None, testing=False):
+    if config.MODE == 'LOCAL_OV' and config.CODE_HASH != 'local-unpackaged':
+        from release_integrity import verify_runtime
+        verify_runtime(Path(__file__).resolve().parents[1], config.CODE_HASH)
+    guard = WorkspaceGuard(config.DATA) if config.MODE == 'LOCAL_OV' else None
+    if guard is not None:
+        # Verify originals before the application can resume queued work.
+        guard.audit_originals(full=True)
     app=Flask(__name__,static_folder='web',static_url_path='/assets')
     if config.MODE=='LIVE':app.wsgi_app=ProxyFix(app.wsgi_app,x_proto=1)
-    app.config.update(SECRET_KEY=config.secret(),MAX_CONTENT_LENGTH=21*1024*1024,
+    app.config.update(SECRET_KEY=config.secret(guard),MAX_CONTENT_LENGTH=21*1024*1024,
         SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SECURE=config.MODE=='LIVE' and not testing,
         # Keep the signed browser owner stable while renewing the one-hour CSRF
         # window. Flask also uses this age limit for non-permanent cookies.
@@ -41,7 +50,10 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         if config.STORE!='local' or config.BUCKET:
             raise RuntimeError('LOCAL_OV requires local storage.')
         app.config['SESSION_COOKIE_NAME'] = 'jt_se100_workspace'
-    repo=repo or (FirestoreRepository(config.PROJECT) if config.STORE=='firestore' else LocalRepository(config.DATA))
+    if guard is not None and repo is None:
+        from organization_access import AccountRepository
+        repo = AccountRepository(config.DATA, guard=guard)
+    repo=repo or (FirestoreRepository(config.PROJECT) if config.STORE=='firestore' else LocalRepository(config.DATA, guard=guard))
     blobs=blobs or Blobs(config.DATA,config.BUCKET or None,config.PROJECT or None)
     if adapter is None:
         if config.MODE=='LIVE':
@@ -54,13 +66,21 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
             from adapters.mock import MockAdapter
             adapter=MockAdapter(repo,blobs)
         else:raise RuntimeError('JT_MODE must be MOCK, LIVE or LOCAL_OV. RECORDED is a read-only export viewer.')
+    managed = getattr(repo, 'managed', False)
+    if guard is not None and hasattr(repo,'managed'):
+        import organization_access as organization
+        organization.register(app, repo)
     service=Service(repo,blobs,adapter);app.extensions['jt']=service
     from review_jobs import register as register_review_jobs
     register_review_jobs(app, service)
     from case_read_jobs import register as register_case_reads
     register_case_reads(app, service)
+    from original_cases import register as register_original_cases
+    register_original_cases(app, service)
     from draft_jobs import register as register_local_drafts
     register_local_drafts(app, service)
+    from review_jobs import start_local_recovery
+    start_local_recovery(app)
     from recovery111 import Recovery
     recovery=Recovery(service)
     from recovery112 import Recovery as Recovery112
@@ -76,6 +96,26 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
     def security():
         g.language_token = select_language(request.headers.get('X-JT-Language'))
         g.request_id='req_'+secrets.token_hex(12)
+        if guard is not None and request.endpoint not in {'health', 'local_readiness'}:
+            try:
+                # Interactive installations may have no health probe. Check
+                # before accepting new work, not only on a later health call.
+                if (request.method not in {'GET','HEAD','OPTIONS'} or
+                        request.path in {'/', '/api/v1/workspaces'}):
+                    guard.audit_originals()
+                else:
+                    guard.verify()
+            except StoreUnavailable as exc:
+                if request.endpoint == 'home':
+                    return Response(RECOVERY, status=503, mimetype='text/plain')
+                raise JTError('WORKSPACE_STORAGE_UNAVAILABLE', RECOVERY, 503) from exc
+        if (guard is not None and request.path.startswith('/api/') and request.endpoint not in {'health','local_readiness'}
+                and (Path(__file__).resolve().parents[1] / '.jt-se100-54-pending').exists()):
+            raise JTError('UPDATE_IN_PROGRESS','更新中です。受入完了後に再度開いてください。 / Update in progress. Reopen after acceptance.',503,True)
+        if managed:
+            reply=organization.control(repo)
+            if reply is not None or request.endpoint=='organization_login':
+                return reply
         # The task handler verifies its revision-bound signature before opening a job.
         if request.path == '/internal/review-jobs/dispatch' and request.method == 'POST':
             return
@@ -98,6 +138,8 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
             if not 8<=len(key)<=128 or not all(c.isalnum() or c in '-_' for c in key):raise JTError('IDEMPOTENCY_REQUIRED','Provide a short unique Idempotency-Key.')
         else:key=g.request_id
         g.ctx={'owner':owner,'admin':admin,'operation':key}
+        if managed:
+            organization.constrain(g.ctx)
         if (not admin and not session.permanent and (adapter.mode == 'LOCAL_OV' or request.endpoint in {
                 'create_review_job', 'requirements_review', 'get_review_job', 'get_review_result',
                 'workspace_review_job'})):
@@ -112,9 +154,11 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
 
     @app.after_request
     def headers(response):
+        if managed:
+            response=organization.guard_response(repo,response)
         response.headers.update({'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
             'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-            'Cache-Control':'no-store' if request.path.startswith('/api/') or response.mimetype == 'text/html' else 'public, max-age=300',
+            'Cache-Control':'no-store' if managed or request.path.startswith('/api/') or response.mimetype == 'text/html' else 'public, max-age=300',
             'X-Request-ID':getattr(g,'request_id','')})
         return response
 
@@ -140,6 +184,10 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
             if getattr(error, 'validation', None):
                 detail['diagnostic']['validation'] = error.validation
         return {'error': detail}
+
+    @app.errorhandler(StoreUnavailable)
+    def storage_error(error):
+        return named_error(JTError('WORKSPACE_STORAGE_UNAVAILABLE', RECOVERY, 503))
 
     @app.errorhandler(JTError)
     def named_error(error):
@@ -238,15 +286,18 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
     @app.get('/assets/index.html')
     @app.get('/')
     def home():
+        return workspace_page(False)
+
+    def workspace_page(evaluation):
         on_device = adapter.mode == 'LOCAL_OV'
         media = getattr(adapter, 'media', None) if on_device else None
-        return render_template('jt_workspace.html', evaluation=False, on_device=on_device,
+        return render_template('jt_workspace.html', evaluation=evaluation, on_device=on_device,
                                domestic_cases=domestic_materials()[0]['cases'] if on_device else (),
                                local_images=bool(media and media.image_ready),
                                local_video=bool(media and media.video_ready),
                                local_voice=bool(voice and voice.ready))
     @app.get('/admin/evaluation/', strict_slashes=False)
-    def evaluation_page():return render_template('jt_workspace.html', evaluation=True)
+    def evaluation_page():return workspace_page(True)
     from help_center import register as register_help
     on_device = adapter.mode == 'LOCAL_OV'
     voice = None
@@ -257,14 +308,36 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         from domestic_expense_workspace import register_workspace_routes
         register_domestic_expense(app, service, mutation, body)
         register_workspace_routes(app, service, mutation)
+
+        # Older bookmarks lead to the on-device walkthrough. No cloud UI or record
+        # is presented as a local inference. Keep the published evidence intact.
+        @app.get('/assets/demo/index.html')
+        @app.get('/assets/experience/index.html')
+        @app.get('/assets/review/index.html')
+        def local_walkthrough():
+            lang = 'en' if request.args.get('lang') == 'en' else 'ja'
+            return redirect('/demo/domestic-expense?lang=' + lang)
     register_help(app, on_device=on_device, version=config.VERSION if on_device else None, voice=voice)
 
     @app.get('/review/', strict_slashes=False)
     def review_archive():
+        if on_device:
+            return local_walkthrough()
         query = urlencode(list(request.args.items(multi=True)))
         return redirect('/assets/review/index.html' + ('?' + query if query else ''))
+    def original_integrity():
+        if guard is None:
+            return {}
+        try:
+            return guard.audit_originals()
+        except StoreUnavailable:
+            return None
+
     @app.get('/api/v1/health')
-    def health():return jsonify({'status':'ok','package_version':config.VERSION,'mode':adapter.mode,'model':config.MODEL if adapter.mode=='LIVE' else getattr(adapter,'model','MOCK'),'code_hash':config.CODE_HASH,'request_tier':config.REQUEST_TIER,'max_cost_usd':config.MAX_COST})
+    def health():
+        if guard is not None and (not repo.readable() or original_integrity() is None):
+            return jsonify(status='unavailable', error='WORKSPACE_STORAGE_UNAVAILABLE'), 503
+        return jsonify({'status':'ok',**({'organization_mode':True} if managed else {}),'package_version':config.VERSION,'mode':adapter.mode,'model':config.MODEL if adapter.mode=='LIVE' else getattr(adapter,'model','MOCK'),'code_hash':config.CODE_HASH,'request_tier':config.REQUEST_TIER,'max_cost_usd':config.MAX_COST})
     from device_draft_check import register as register_device_check
     register_device_check(app, on_device)
 
@@ -273,9 +346,12 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         if adapter.mode != 'LOCAL_OV':
             raise JTError('NOT_FOUND', 'Local readiness is unavailable.', 404)
         state = repo.readable()
+        integrity = original_integrity() if state else None
+        state = state and integrity is not None
         model = adapter.processor.ready
         return jsonify(status='ready' if state and model else 'unavailable',
-                       checks={'storage': state, 'model_files': model},
+                       checks={'storage': state, 'model_files': model, 'originals': state},
+                       original_integrity=integrity,
                        capabilities={'text': model, 'image': adapter.media.image_ready,
                                      'video': adapter.media.video_ready, 'voice': voice.ready}), 200 if state and model else 503
     @app.get('/api/v1/recovery111')
@@ -310,12 +386,19 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
     def recovery114_advance():return jsonify(recovery114.advance(g.ctx, request_key=g.ctx['operation']))
 
     @app.get('/api/v1/session')
-    def who():return jsonify({'csrf':session['csrf'],'mode':adapter.mode,'admin':g.ctx['admin'],'expires':session['expires'],'version':config.VERSION,'code_hash':config.CODE_HASH})
+    def who():return jsonify({**({'account_name':g.org_name} if managed else {}),'csrf':session['csrf'],'mode':adapter.mode,'admin':g.ctx['admin'],'expires':session['expires'],'version':config.VERSION,'code_hash':config.CODE_HASH})
     @app.get('/api/v1/demo/expense')
     def expense_demo():
         if adapter.mode == 'LOCAL_OV':
             from expense_demo_replay import archived_expense, revised_record
-            return jsonify(revised_record(archived_expense()))
+            from copy import deepcopy
+            exhibit = deepcopy(revised_record(archived_expense()))
+            from comparison_questions import published_pdf_hash
+            for item in exhibit['cases']:
+                if item.get('replay'):
+                    document = item['replay']['document']
+                    document['version_hash'] = published_pdf_hash(document['version_hash'])
+            return jsonify(exhibit)
         value=repo.get('public_demo','expense_receipt139') or repo.get('public_demo','expense_usd134')
         if not value:raise JTError('NOT_FOUND','The USD demonstration is not published yet.',404)
         from expense_demo_replay import published_draft, revised_record
@@ -369,9 +452,15 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         lines = value.splitlines()
         if line < 1 or line > len(lines):
             raise JTError('NOT_FOUND', 'The passage was not found in this version.', 404)
+        # The legacy handout's two editorial lines are outside the procedural
+        # evidence. Show the original clauses as numbered excerpts on this device.
+        excerpt = on_device and version_hash == record['source_hash']
+        omitted = {2, 14} if excerpt else set()
+        if excerpt:
+            title += '（手順の抜粋）' if language == 'ja' else ' (procedure excerpts)'
         def list_passages(values, lang, anchor):
-            rows = ''.join('<li'+(' id="passage"' if anchor and n==line else '')+'>'+escape(s)+'</li>'
-                           for n,s in enumerate(values,1))
+            rows = ''.join('<li'+(' value="'+str(n)+'"' if excerpt else '')+(' id="passage"' if anchor and n==line else '')+'>'+escape(s)+'</li>'
+                           for n,s in enumerate(values,1) if n not in omitted)
             return '<ol lang="'+lang+'">'+rows+'</ol>'
         if language=='ja':
             translation = translated_lines(lines)
@@ -469,8 +558,9 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
             raise JTError('NOT_FOUND', 'Local source passages are unavailable.', 404)
         from adapters.local_ov import Evidence
         sources = service.sources(service.workspace(wid, g.ctx))
-        evidence = Evidence(sources, blobs)
-        return jsonify({'passages':[evidence.ref(i) for i in range(1, len(evidence.entries)+1)]})
+        evidence = Evidence(sources, blobs, layout_pdf=True)
+        return jsonify({'passages':[evidence.ref(i) for i in range(1, len(evidence.entries)+1)],
+                        'unreadable_pdf_pages':list(evidence.resolver.unreadable_pdf_pages())})
 
     @app.get('/api/v1/workspaces/<wid>/sources/<sid>/video')
     def cited_video(wid,sid):
@@ -489,7 +579,9 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
     @app.get('/api/v1/workspaces/<wid>/sources/<sid>')
     def source_download(wid,sid):
         service.workspace(wid,g.ctx);source=service.source(wid,sid)
-        return send_file(io.BytesIO(blobs.get(source['blob_id'])),mimetype=source['mime'],download_name=source['name'],as_attachment=True)
+        if source.get('split') == 'holdout' and not g.ctx['admin']:
+            raise JTError('NOT_FOUND', 'Source not found.', 404)
+        return send_file(io.BytesIO(read_original(blobs, source)),mimetype=source['mime'],download_name=source['name'],as_attachment=True)
     @app.post('/api/v1/domains/draft')
     @mutation
     def domain_draft():return service.draft_domain(body(),g.ctx)
@@ -539,11 +631,17 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         from case_intake import confirm_case
         return confirm_case(service,body(),g.ctx)
     @app.post('/api/v1/history/fix')
-    @mutation
     def history_fix():
-        from history import fix_review,fix_result
-        data=body()
-        return fix_result(service,data,g.ctx) if data.get('run_id') else fix_review(service,data,g.ctx)
+        from history import fix_result
+        data = body()
+        if data.get('run_id'):
+            return fix_result(service, data, g.ctx)
+        return fix_review_request(data)
+
+    @mutation
+    def fix_review_request(data):
+        from history import fix_review
+        return fix_review(service, data, g.ctx)
     @app.post('/api/v1/history/delete')
     @mutation
     def history_delete():
@@ -559,13 +657,16 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
         from history import records
         return jsonify({'records':records(service,wid,g.ctx)})
     @app.get('/api/v1/history/<rid>')
-    def history_get(rid):return jsonify(service.owned('history',rid,g.ctx))
+    def history_get(rid):
+        from history import saved_record
+        return jsonify(saved_record(service, rid, g.ctx))
     @app.get('/api/v1/history/<rid>/sources/<sid>')
     def history_source(rid,sid):
-        record=service.owned('history',rid,g.ctx)
+        from history import saved_record
+        record = saved_record(service, rid, g.ctx)
         source=next((s for s in record['source_metadata'] if s['source_id']==sid),None)
         if not source:raise JTError('NOT_FOUND','Source is not part of this finalized record.',404)
-        return send_file(io.BytesIO(blobs.get(source['blob_id'])),mimetype=source['mime'],download_name=source['name'],as_attachment=True)
+        return send_file(io.BytesIO(read_original(blobs, source)),mimetype=source['mime'],download_name=source['name'],as_attachment=True)
     @app.post('/api/v1/validation123/authorize')
     @mutation
     def validation_authorize():
@@ -586,8 +687,9 @@ def create_app(repo=None, adapter=None, blobs=None, testing=False):
     @app.post('/api/v1/runs/plan')
     def run_plan():return jsonify(service.plan_run(body(),g.ctx))
     @app.post('/api/v1/runs')
-    @mutation
-    def run_create():return service.create_run(body(),g.ctx)
+    def run_create():
+        # The run and its response are saved together by the operation itself.
+        return service.create_run(body(), {**g.ctx, 'legacy_body_hash':digest(request.get_data(cache=True))})
     @app.get('/api/v1/runs/<rid>')
     def run_get(rid):return jsonify(service.run_view(rid,g.ctx))
     @app.get('/api/v1/runs/<rid>/tasks/<tid>/followups')

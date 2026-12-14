@@ -42,7 +42,50 @@ class LocalDispatch:
             if len(self.pending) >= 12:
                 raise JTError('REVIEW_QUEUE_UNAVAILABLE', 'The local queue is full. Retry after another review finishes.', 503, True)
             self.pending.add(job_id)
-            self.executor.submit(self.run, job_id)
+            try:
+                self.executor.submit(self.run, job_id)
+            except RuntimeError as exc:
+                self.pending.discard(job_id)
+                raise JTError('REVIEW_QUEUE_UNAVAILABLE', 'The local worker is stopping.', 503, True) from exc
+
+    def recover_pending(self):
+        # One committed snapshot for all queues. Never hold the ledger lock
+        # while scheduling. Each worker must still claim its live record.
+        state = self.jobs.repo._read_state()
+        reviews, active = [], False
+        for key, item in state.items():
+            if key.startswith('review_jobs/') and item.get('status') in ACTIVE:
+                reviews.append(item)
+            elif key.startswith('draft_jobs/') and item.get('status') in ('queued', 'running'):
+                active = True
+                self.drafts.schedule(item)
+            elif (key.startswith('case_drafts/') and item.get('async_read') and item.get('blob_ready')
+                  and item.get('status') in ('QUEUED', 'READING')):
+                active = True
+                self.case_reads.recover(item, state.get('workspaces/' + item['workspace_id']))
+        for job in sorted(reviews, key=lambda j: (j.get('created_at', ''), j['job_id'])):
+            self.jobs.recover_dispatch(job)
+        return active or bool(reviews)
+
+    def start_recovery(self, logger):
+        stop = threading.Event()
+
+        def scan():
+            prior, deadline = None, 0
+            while not stop.is_set():
+                try:
+                    state = self.jobs.repo.path.stat()
+                    fingerprint = (state.st_ino, state.st_size, state.st_mtime_ns, state.st_ctime_ns)
+                    if fingerprint != prior or time.monotonic() >= deadline:
+                        active = self.recover_pending()
+                        # Unchanged idle ledgers need only stat(), but expired
+                        # leases and full queues need another pass without a write.
+                        prior, deadline = fingerprint, time.monotonic() + 15 if active else float('inf')
+                except (OSError, ValueError, KeyError, TypeError, JTError) as error:
+                    logger.warning('Local job recovery deferred (%s).', type(error).__name__)
+                stop.wait(5)
+        threading.Thread(target=scan,name='jt-review-recovery',daemon=True).start()
+        return stop
 
     def run(self, job_id):
         try:
@@ -111,7 +154,7 @@ class CloudDispatch:
 def view(job):
     keys = ('job_id', 'workspace_id', 'status', 'goal', 'source_hashes', 'attempts', 'created_at',
             'updated_at', 'error', 'result_trace_id', 'review_status', 'retained_previous')
-    return {k: job[k] for k in keys if k in job}
+    return {**{k: job[k] for k in keys if k in job}, 'current_revision': job.get('revision') == config.CODE_HASH}
 
 
 def source_keys(workspace):
@@ -122,9 +165,10 @@ def prior_trace(workspace):
     return (workspace.get('requirements_review') or {}).get('trace_id')
 
 
-def same_input(job, workspace, hashes, goal, lang):
-    return (job['version'] == workspace['version'] and job['goal'] == goal and job['lang'] == lang
-            and job['source_ids'] == workspace['source_ids'] and job['source_hashes'] == hashes)
+def same_input(job, workspace, signatures, goal, lang):
+    return (job.get('revision') == config.CODE_HASH
+            and job['version'] == workspace['version'] and job['goal'] == goal and job['lang'] == lang
+            and job['source_ids'] == workspace['source_ids'] and job.get('source_signatures') == signatures)
 
 
 def current_snapshot(job, workspace):
@@ -153,7 +197,21 @@ class Jobs:
     def __init__(self, service, dispatcher):
         self.service, self.repo, self.dispatcher = service, service.repo, dispatcher
 
+    def retire_previous_release(self, job):
+        if (not isinstance(self.dispatcher, LocalDispatch) or job['status'] not in ACTIVE
+                or job['revision'] == config.CODE_HASH):
+            return job
+        key = ('review_jobs', job['job_id'])
+        def retire(values):
+            current = values[key]
+            if current['status'] in ACTIVE and current['revision'] != config.CODE_HASH:
+                stop(current, JTError('STALE', 'The application was updated. Review the saved materials again. / '
+                                      '更新前の整理です。保存済みの資料を再整理してください。', 409), 'stale')
+            return current
+        return self.repo.atomic([key], retire)
+
     def ensure_dispatched(self, job):
+        job = self.retire_previous_release(job)
         if job['status'] == 'queued' and not job.get('dispatched'):
             if job['revision'] != config.CODE_HASH:
                 raise JTError('REVIEW_QUEUE_UNAVAILABLE', 'Reopen this review from its original release.', 503, True)
@@ -204,16 +262,21 @@ class Jobs:
                     raise JTError('FROZEN', 'This evaluation is frozen.', 409)
                 if not sources:
                     raise JTError('SOURCE_REQUIRED', 'Add a file or explanation first.')
-                hashes = {sid: values[key]['version_hash'] for sid, key in zip(ws['source_ids'], sources)}
+                from review_materials import source_signatures
+                originals = [values[key] for key in sources]
+                hashes = {source['source_id']: source['version_hash'] for source in originals}
+                signatures = source_signatures(originals)
                 goal = (body.get('goal') or ws['goal'])[:2000]
                 previous = values[pk] if pk else None
                 explicit_retry = body.get('retry_review') is True
                 reuse = False
-                if previous and same_input(previous, ws, hashes, goal, lang):
+                if previous and same_input(previous, ws, signatures, goal, lang):
                     if previous['status'] in ACTIVE:
                         reuse = current_snapshot(previous, ws)
                     elif previous['status'] == 'completed':
                         reuse = previous.get('result_trace_id') == prior_trace(ws) and not explicit_retry
+                        from review_grounding import current_review
+                        reuse = reuse and current_review(ws.get('requirements_review'))
                     elif previous['status'] == 'failed':
                         reuse = current_snapshot(previous, ws) and (not (explicit_retry or retry_failed) or
                                not previous.get('error', {}).get('retryable'))
@@ -225,6 +288,7 @@ class Jobs:
                     job = {'job_id': requested_id, 'workspace_id': wid, 'owner': ctx['owner'], 'admin': ctx['admin'],
                            'revision': config.CODE_HASH, 'version': ws['version'], 'workspace_goal': ws['goal'],
                            'prior_trace': prior_trace(ws), 'source_ids': list(ws['source_ids']), 'source_hashes': hashes,
+                           'source_signatures': signatures,
                            'goal': goal, 'lang': lang, 'retry_review': explicit_retry, 'status': 'queued',
                            'attempts': 0, 'created_at': now(), 'updated_at': now()}
                     ws['review_job_id'] = requested_id
@@ -242,6 +306,8 @@ class Jobs:
         if not isinstance(job_id, str) or not ID_PATTERN.fullmatch(job_id):
             raise JTError('NOT_FOUND', 'Review request not found.', 404)
         job = self.repo.get('review_jobs', job_id)
+        if job and ctx.get('account'):
+            self.service.workspace(job['workspace_id'], ctx)
         if not job or job['owner'] != ctx['owner']:
             raise JTError('NOT_FOUND', 'Review request not found.', 404)
         return job
@@ -251,7 +317,8 @@ class Jobs:
         if job['status'] != 'completed':
             raise JTError('REVIEW_NOT_COMPLETED', 'The review has no completed result yet.', 409)
         result = self.repo.get('review_job_results', job_id)
-        if not result or result['trace_id'] != job['result_trace_id'] or result['source_hashes'] != job['source_hashes']:
+        if (not result or result['trace_id'] != job['result_trace_id'] or result['source_hashes'] != job['source_hashes']
+                or result.get('source_signatures') != job.get('source_signatures')):
             raise JTError('REVIEW_RESULT_UNAVAILABLE', 'The requested review result could not be verified.', 500)
         return result
 
@@ -259,6 +326,7 @@ class Jobs:
         # A connection can end after Firestore has committed but before createTask returns.
         # A named task makes reconciliation safe after an ambiguous create response.
         if job:
+            job = self.retire_previous_release(job)
             try:
                 if isinstance(self.dispatcher, LocalDispatch) and job['status'] in ACTIVE:
                     if not job.get('lease') or job.get('until', 0) <= time.time():
@@ -282,6 +350,9 @@ class Jobs:
             if not job or job['status'] not in ACTIVE:
                 return 'done', None
             if job['revision'] != config.CODE_HASH:
+                if isinstance(self.dispatcher, LocalDispatch):
+                    stop(job, changed(), 'stale')
+                    return 'done', None
                 return 'busy', None
             if not current_snapshot(job, values[wk]):
                 stop(job, changed(), 'stale')
@@ -445,8 +516,10 @@ class ScopedReview:
         return result
 
     def sources(self, ws):
+        from review_materials import source_signatures
+
         result = self.service.sources(ws)
-        if {s['source_id']: s['version_hash'] for s in result} != self.job['source_hashes']:
+        if source_signatures(result) != self.job['source_signatures']:
             raise changed()
         return result
 
@@ -520,6 +593,16 @@ class ScopedReview:
                 job.pop(key, None)
             return result
         return self.service.repo.atomic([*keys, self.jk, result_key], complete)
+
+
+def start_local_recovery(app):
+    """Start once, after the three local job handlers are registered."""
+    dispatcher = app.extensions['jt_review_jobs'].dispatcher
+    if (isinstance(dispatcher, LocalDispatch) and not app.testing
+            and config.CODE_HASH != 'local-unpackaged' and 'jt_review_recovery_stop' not in app.extensions):
+        dispatcher.drafts = app.extensions['jt_local_draft_jobs']
+        dispatcher.case_reads = app.extensions['jt_case_reads']
+        app.extensions['jt_review_recovery_stop'] = dispatcher.start_recovery(app.logger)
 
 
 def register(app, service):

@@ -8,18 +8,14 @@ from core.models import digest, permitted, validate_case, validate_domain
 FIXTURE = Path(__file__).parent / 'fixtures' / 'expense_review_usd139'
 SOURCE_HASH = '8f1a28de183aebad5e19d97bcfab8b67366b30c61b9394db1a553fe3491e415b'
 HUMAN_HASH = '007a095c5ede5d7031504f792dc299b855a2af39781f6da459776ff3472d7400'
-PUBLISHED_DRAFT_TRACE_ID = 'trace_52eacc5eecd444069f584491418499c9'
-EXHIBIT = Path(__file__).parent / 'web' / 'demo' / 'evidence.js'
+PUBLISHED_DRAFT_TRACE_ID = 'sample_guidance'
+EXHIBIT = FIXTURE / 'archived_evidence.json'
 
 
 @lru_cache(maxsize=1)
 def archived_expense():
-    """Use the published exhibit bundled with JT, including its original run IDs."""
-    assignment = EXHIBIT.read_text(encoding='utf-8')
-    prefix = 'window.JT_DEMO_EVIDENCE = '
-    if not assignment.startswith(prefix):
-        raise ValueError('The bundled expense exhibit could not be read.')
-    record, _ = json.JSONDecoder().raw_decode(assignment[len(prefix):])
+    """Read the public reference cases and verify the two source texts."""
+    record = json.loads(EXHIBIT.read_text(encoding='utf-8'))
     if (record.get('source_hash'), record.get('human_hash')) != (SOURCE_HASH, HUMAN_HASH):
         raise ValueError('The bundled expense exhibit points to unexpected source versions.')
     for field, version in (('source', SOURCE_HASH), ('human_text', HUMAN_HASH)):

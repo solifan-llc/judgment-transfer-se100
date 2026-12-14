@@ -42,6 +42,18 @@ def workspace(service, wid, ctx, *, write=False):
     return ws
 
 
+def practice_display(name):
+    # Only these built-in labels are presentation text. Never rewrite user input or source records.
+    pack = load_pack(name)
+    scope, sources = pack['scope'], dict(pack['sources'])
+    if name == 'masters':
+        scope = 'ハーフマラソン一般と競泳個人の年齢区分を確認します。競技種別の未確定と本人確認待ちを区別し、リレーなどは責任者に確認します。'
+        sources['club.process.v1'] = 'クラブの承認済み手順1.0。' + sources['club.process.v1'].partition('。')[2]
+    elif name == 'expense':
+        sources['expense.policy.v1'] = '経費精算手順1.0｜' + sources['expense.policy.v1'].partition('｜')[2]
+    return {'scope':scope,'sources':sources}
+
+
 def overview(service, wid, ctx):
     ws = workspace(service,wid,ctx)
     records = {}
@@ -49,7 +61,7 @@ def overview(service, wid, ctx):
         records[pack] = {side:service.repo.get('reason_reads',rid) for side,rid in sides.items()}
     comparisons = {pack:service.repo.get('reason_comparisons',rid) for pack,rid in ws.get('reason_comparison_ids',{}).items()}
     return {'reads':records,'comparisons':comparisons,'packs':{
-        name:{'label':label,'scope':load_pack(name)['scope'],'sources':load_pack(name)['sources'],
+        name:{'label':label,**practice_display(name),
               'practice_cases':load_pack(name)['history'],'outcomes':load_pack(name)['outcomes'],'slots':{k:{'label':s['label'],'choices':s['choices']} for k,s in load_pack(name)['slots'].items()}} for name,label in PACKS.items()}}
 
 
@@ -80,7 +92,7 @@ def read_note(service, wid, body, ctx):
     name, side, text = body.get('pack'), body.get('side'), body.get('text')
     pack = load_pack(name)
     if side not in SIDES or not isinstance(text,str) or not 1 <= len(text.strip()) <= 1600:
-        raise JTError('INVALID_INPUT','前任・後任を選び、本人の判断理由を1〜1,600文字で記録してください。')
+        raise JTError('INVALID_INPUT','前任担当者または後任担当者を選び、本人の判断理由を1〜1,600文字で記録してください。')
     # The model sees only this speaker and the allowed vocabulary. Known decisions and
     # the other person's words are used exclusively by the later comparison.
     terms = {key:{'label':spec['label'],'choices':spec['choices']} for key,spec in pack['slots'].items()}

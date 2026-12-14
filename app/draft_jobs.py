@@ -8,6 +8,7 @@ from flask import g, jsonify, request
 import config
 from core.models import JTError, digest
 from request_language import clear_language, language, select_language
+from review_materials import same_source_snapshot, source_signatures
 from service import ident
 
 ACTIVE = {'queued', 'running'}
@@ -83,7 +84,10 @@ class DraftJobs:
             raise JTError('FROZEN', 'The workspace is frozen.', 409)
         sources = self.service.sources(ws)
         hashes = {source['source_id']:source['version_hash'] for source in sources}
-        if not hashes or (ws.get('extraction') or {}).get('source_hashes') != hashes:
+        signatures = source_signatures(sources)
+        extraction = ws.get('extraction') or {}
+        if (not hashes or extraction.get('source_hashes') != hashes
+                or extraction.get('source_signatures', signatures) != signatures):
             raise JTError('EXTRACTION_REQUIRED', 'Organize the current materials first.', 409)
         revision = body.get('revise_draft_id')
         if revision is not None and (not isinstance(revision, str) or revision != ws.get('draft_id')):
@@ -102,7 +106,10 @@ class DraftJobs:
                 revision = None
         lang = language() or 'en'
         snapshot = token(ws)
-        job_id = 'dj_' + digest([wid, snapshot, hashes, instruction_ids, revision, lang, config.CODE_HASH])[:32]
+        identity = [wid, snapshot, signatures, instruction_ids, revision, lang, config.CODE_HASH]
+        if ctx.get('account'):
+            identity.extend([ctx['account'],ctx['account_generation']])
+        job_id = 'dj_' + digest(identity)[:32]
         wk, jk = ('workspaces', wid), ('draft_jobs', job_id)
         previous_id = ws.get('draft_job_id')
         previous_key = ('draft_jobs', previous_id) if previous_id and previous_id != job_id else None
@@ -112,20 +119,21 @@ class DraftJobs:
 
         def enqueue(values):
             live = values[wk]
-            if live['frozen'] or token(live) != snapshot or any(
-                not values[key] or values[key]['version_hash'] != hashes[values[key]['source_id']] for key in source_keys
-            ):
+            if (live['frozen'] or token(live) != snapshot
+                    or not same_source_snapshot((values[key] for key in source_keys), signatures)):
                 raise JTError('STALE', 'The draft inputs changed. Reopen the workspace.', 409)
             job = values[jk]
             if not job:
                 job = {'id':job_id, 'workspace_id':wid, 'owner':ctx['owner'], 'admin':ctx['admin'], 'lang':lang,
-                       'snapshot':snapshot, 'hashes':hashes, 'revision':revision, 'code_hash':config.CODE_HASH,
+                       'snapshot':snapshot, 'hashes':hashes, 'source_signatures':signatures,
+                       'revision':revision, 'code_hash':config.CODE_HASH,
                        'instruction_source_ids':instruction_ids, 'checkpoints':[], 'status':'queued', 'draft_id':draft_id}
                 previous = values.get(previous_key)
                 if (previous and previous['status'] == 'failed'
                         and live.get('draft_job_id') == previous_id and previous['workspace_id'] == wid
                         and previous['owner'] == ctx['owner'] and previous['admin'] == ctx['admin']
                         and previous['snapshot'] == snapshot and previous['hashes'] == hashes
+                        and previous.get('source_signatures', signatures) == signatures
                         and previous.get('instruction_source_ids', list(hashes)) == instruction_ids
                         and previous['revision'] == revision and previous['lang'] == lang):
                     if previous['code_hash'] in (PREVIOUS_BATCH_VERSION, PREVIOUS_SINGLE_VERSION, PREVIOUS_PACKED_VERSION) and previous['checkpoints']:
@@ -200,19 +208,35 @@ class DraftJobs:
         return result
 
     def schedule(self, job):
-        if job['status'] not in ACTIVE or job.get('until', 0) > time.time():
+        if not job or job['status'] not in ACTIVE or job.get('until', 0) > time.time():
             return
         with self.lock:
             if job['id'] in self.pending or len(self.pending) >= 12:
                 return
             self.pending.add(job['id'])
-            self.executor.submit(self.work, job['id'])
+            try:
+                self.executor.submit(self.work, job['id'])
+            except RuntimeError:
+                self.pending.discard(job['id'])
 
     def work(self, job_id):
+        # A temporary failure before the first ledger read must not strand
+        # this identifier in the in-memory queue for the rest of the process.
+        try:
+            more = self._run_step(job_id)
+        finally:
+            with self.lock:
+                self.pending.discard(job_id)
+        if more:
+            self.schedule(self.repo.get('draft_jobs', job_id))
+
+    def _run_step(self, job_id):
         jk = ('draft_jobs', job_id)
         last_step = None
         lease = uuid4().hex
         job = self.repo.get(*jk)
+        if not job or job.get('id') != job_id:
+            return
         wk = ('workspaces', job['workspace_id'])
         source_keys = [('sources', job['workspace_id'] + '-' + sid) for sid in job['hashes']]
         keys = [wk, jk, *source_keys]
@@ -221,8 +245,8 @@ class DraftJobs:
             live, current = values[wk], values[jk]
             if (not live or live['owner'] != current['owner'] or live['frozen']
                     or live.get('draft_job_id') != job_id or token(live) != current['snapshot']
-                    or any(not values[key] or values[key]['version_hash'] != current['hashes'][values[key]['source_id']]
-                           for key in source_keys)):
+                    or current['code_hash'] != config.CODE_HASH
+                    or not same_source_snapshot((values[key] for key in source_keys), current.get('source_signatures'))):
                 raise JTError('STALE', 'The draft inputs changed. Reopen the workspace.', 409)
             if current.get('lease') != lease:
                 raise JTError('WORKER_LEASE_LOST', 'Another worker owns this request.', 409)
@@ -230,7 +254,7 @@ class DraftJobs:
 
         def claim(values):
             current = values[jk]
-            if current['status'] not in ACTIVE or current.get('until', 0) > time.time():
+            if not current or current['status'] not in ACTIVE or current.get('until', 0) > time.time():
                 return None
             current.update(status='running', lease=lease, until=time.time()+LEASE_SECONDS)
             current.setdefault('started_at', int(time.time()))
@@ -268,7 +292,6 @@ class DraftJobs:
             current.pop('until', None)
 
         lang = select_language(job['lang'])
-        more = False
         try:
             claimed = self.repo.atomic(keys, claim)
             if claimed is None:
@@ -285,7 +308,7 @@ class DraftJobs:
                                       resume_trace_id=job.get('resume_trace_id'),
                                       instruction_source_ids=job['instruction_source_ids'])
         except StepSaved:
-            more = True
+            return True
         except Exception as error:
             if not isinstance(error, JTError):
                 self.logger.error('Local draft %s stopped: %s', job_id, type(error).__name__)
@@ -303,10 +326,6 @@ class DraftJobs:
             self.repo.atomic([jk], fail)
         finally:
             clear_language(lang)
-            with self.lock:
-                self.pending.discard(job_id)
-            if more:
-                self.schedule(self.repo.get(*jk))
 
 
 def register(app, service):

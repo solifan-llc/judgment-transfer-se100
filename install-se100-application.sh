@@ -19,6 +19,13 @@ if (( ! ${#files[@]} )) || ! sha256sum --check --strict --status PACKAGE.sha256;
     exit 1
 fi
 
+# Reconcile the runtime identity with the contents before publishing the app.
+fingerprint="$(<CODE_HASH)"
+if [[ ! "$fingerprint" =~ ^[a-f0-9]{64}$ ]] || ! cmp -s APP.sha256 SE100_RUNTIME.sha256 ||
+   ! printf '%s  SE100_RUNTIME.sha256\n' "$fingerprint" | sha256sum --check --strict --status -; then
+    printf '%s\n' 'アプリの識別値と実行ファイル照合表が一致しません。' >&2
+    exit 1
+fi
 version="$(<VERSION)"
 if [[ ! "$version" =~ ^1\.0\.98-se100\.[0-9]+$ || "$#" -gt 1 ]]; then
     printf '%s\n' '使い方: bash install-se100-application.sh [新しい配置先]' >&2
@@ -42,12 +49,25 @@ staging="$(mktemp -d "$parent/.jt-se100-app.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 cp --parents -- "${files[@]}" "$staging"
 cp -- PACKAGE.sha256 "$staging"
-(cd "$staging" && sha256sum --check --strict --status PACKAGE.sha256)
-if [[ -e voice/ggml-base.bin || -e voice/python ]]; then
-    sha256sum --check --strict --status APP.sha256
-    cp -a -- voice/ggml-base.bin voice/python "$staging/voice/"
-    (cd "$staging" && sha256sum --check --strict --status APP.sha256)
-fi
+# Only copy the exact model and library files named in this edition's runtime manifest.
+sha256sum --check --strict --status SE100_RUNTIME.sha256
+while read -r checksum name; do
+    case "$name" in
+      voice/python/*|voice/ggml-base.bin)
+        [[ "$name" != *".."* && "$(realpath -e -- "$name")" == "$package/$name" ]]
+        cp --parents -- "$name" "$staging"
+        ;;
+    esac
+done < SE100_RUNTIME.sha256
+(
+    cd "$staging"
+    sha256sum --check --strict --status PACKAGE.sha256
+    sha256sum --check --strict --status SE100_RUNTIME.sha256
+    test -r acceptance-54/stage-51.py
+    test -r acceptance-54/verify-original-cases-51.py
+    test -r verify-se100.sh
+    test -r verify-se100-54.sh
+)
 mv -nT -- "$staging" "$destination"
 if [[ -e "$staging" ]]; then
     printf '配置中に同名のディレクトリが作られたため中止しました。 %s\n' "$destination" >&2

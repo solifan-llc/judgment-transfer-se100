@@ -5,7 +5,7 @@ import re
 from adapters.source_locations import PASSAGE_CHARS
 from request_language import language
 
-POLICY = 'original-passages-v1'
+POLICY = 'original-passages-v8'
 SOURCE_MARKER = '@source'
 ASPECT_QUESTIONS = {
     'purpose_scope': ('Which work is covered, and where does this procedure start and end?', 'どの業務が対象で、この手順はどこからどこまでを扱いますか。'),
@@ -20,6 +20,12 @@ QUOTED_OUTCOME = re.compile(r'(.+?)(?:場合(?:に)?は|とき(?:に)?は|なら
 OCR_QUOTED_OUTCOME = re.compile(r'(.+?)(?:場合(?:に)?は|とき(?:に)?は|なら|たら)[、，,\s]*`\s*([^「」`]+)」(?:とする|にする|へ進める|に回す)?$')
 
 
+def current_review(review):
+    """Allow a saved review to drive new work only under today's evidence rules."""
+    from review_validity import valid_snapshot
+    return (review or {}).get('evidence_policy') == POLICY and valid_snapshot(review)
+
+
 def bilingual(en, ja):
     return ja if language() == 'ja' else en
 
@@ -31,32 +37,34 @@ def written_outcome(sentence, *, from_media=False):
     return match or (OCR_QUOTED_OUTCOME.fullmatch(sentence) if from_media else None)
 
 
-def quoted_action_conflicts(resolver):
+def quoted_action_conflicts(documents):
     """Find explicit different actions for the same written condition."""
     actions = {}
-    for source in resolver.sources.values():
-        if source['mime'] not in ('text/plain', 'application/pdf') and not source.get('local_media'):
+    for document in documents:
+        from_media = bool(document.source.get('local_media'))
+        if (not document.rule_source and not from_media) or document.example:
             continue
-        for passage in resolver.passages(source):
-            for sentence in re.split(r'[。！？\n]', passage['text']):
-                match = written_outcome(sentence.strip(), from_media=bool(source.get('local_media')))
+        for passage in document.passages:
+            for sentence in re.split(r'[。！？\n]', passage['quote']):
+                match = written_outcome(sentence.strip(), from_media=from_media)
                 if not match:
                     continue
                 condition, action = (part.strip() for part in match.groups())
                 options = actions.setdefault(condition, {})
                 if action not in options and len(options) < 2:
-                    options[action] = {'source_id': source['source_id'], 'version_hash': source['version_hash'],
-                                       'locator': passage['locator'], 'quote': passage['text']}
+                    options[action] = passage
     return [(condition, tuple(options), list(options.values())) for condition, options in actions.items()
             if len(options) > 1]
 
 
 def require_agreeing_actions(resolver):
     from core.models import JTError
+    from review_questions import review_questions
 
-    if quoted_action_conflicts(resolver):
-        raise JTError('SOURCE_ACTION_CONFLICT', 'Source materials give different actions for the same condition. '
-                      'Review both passages and have the task owner write the applicable condition.', 409)
+    _, _, conflicts = review_questions(resolver)
+    if conflicts:
+        raise JTError('SOURCE_ACTION_CONFLICT', 'Source materials conflict on the applicable conditions, action or evidence. '
+                      'Review the original passages with the task owner. / 原文で条件、対応または証憑の指定が食い違っています。', 409)
 
 
 def scalar_fields(text):
@@ -161,8 +169,8 @@ def grounds_observation(item, records, sequence):
 
 def review_summary(checks):
     documented = sum(check['status'] == 'documented' for check in checks)
-    return bilingual(f'Original passages were identified for {documented} of the six review topics.',
-                     f'6つの確認項目のうち、{documented}項目に対応する原文を特定しました。')
+    return bilingual(f'Candidate passages were selected for {documented} of the six review topics.',
+                     f'6つの確認項目のうち、{documented}項目に原文の候補があります。')
 
 
 # Detect explicit opposite statements without guessing whether differently worded policies have equivalent meaning.

@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 from jsonschema import Draft202012Validator
+from core import calendar_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / 'contracts/jt_contracts.schema.json').read_text())
@@ -157,12 +158,44 @@ def and3(values):
 def or3(values):
     return True if True in values else None if None in values else False
 
-def evaluate(expression, values):
-    return and3([and3([compare(c, values) for c in expression['all']]), or3([compare(c, values) for c in expression['any']]) if expression['any'] else True])
+def condition_value(term, values, dates, hold_rule):
+    if term['field_id'] in dates or term.get('rhs_field_id') in dates:
+        return calendar_fields.compare(term, values, hold_rule)
+    return compare(term, values)
 
-def permitted(domain, values):
+
+def evaluate(expression, values, dates=(), hold_rule=False):
+    def test(term):
+        return condition_value(term, values, dates, hold_rule)
+    return and3([and3([test(c) for c in expression['all']]),
+                 or3([test(c) for c in expression['any']]) if expression['any'] else True])
+
+
+def blocking_dates(rule, dates, values, hold_rule):
+    """Unresolved dates in a decisive group; ignore an alternative already satisfied."""
+    issues = {}
+    for group, combine in (('all', and3), ('any', or3)):
+        terms = rule['when'][group]
+        states = [condition_value(term, values, dates, hold_rule) for term in terms]
+        if combine(states) is not None:
+            continue
+        for term, state in zip(terms, states):
+            operands = (term['field_id'], term.get('rhs_field_id'))
+            if state is not None or not dates.intersection(operands):
+                continue
+            for key in filter(None, operands):
+                issue = calendar_fields.status(values.get(key))
+                if issue:
+                    issues[key] = issue
+    return issues
+
+
+def permitted(domain, values, *, diagnostics=None):
     """UNKNOWN at the current priority cannot fall through to a lower permission."""
     field_map = {f['field_id']: f for f in domain['input_fields'] + domain['state_fields']}
+    dates = {key for key, field in field_map.items() if calendar_fields.declared(field)}
+    holds = {a['action_id'] for a in domain.get('actions', ()) if a.get('disposition') == 'HOLD'}
+    holds.add(domain['default_action_id'])
     for rule in domain['rules']:
         for condition in rule['when']['all'] + rule['when']['any']:
             if 'rhs_field_id' in condition:
@@ -171,13 +204,37 @@ def permitted(domain, values):
                     if not field or not scalar_ok(values.get(field_id), field['type']):
                         return domain['default_action_id'], [], 'A compared field is invalid; human clarification is required.'
     for priority in sorted({r['priority'] for r in domain['rules']}):
-        matches = [(r, evaluate(r['when'], values)) for r in domain['rules'] if r['priority'] == priority]
-        if any(result is None for _, result in matches):
+        matches = [(r, evaluate(r['when'], values, dates, r['action_id'] in holds))
+                   for r in domain['rules'] if r['priority'] == priority]
+        unknown = [rule for rule, result in matches if result is None]
+        if unknown:
+            issues, blocking = {}, []
+            for rule in unknown:
+                fields = blocking_dates(rule, dates, values, rule['action_id'] in holds)
+                if fields:
+                    issues.update(fields)
+                    blocking.append(rule)
+            if issues:
+                if diagnostics is not None:
+                    diagnostics.update(dates=issues, rules=blocking)
+                return domain['default_action_id'], [], calendar_fields.explanation(issues, field_map)
             return domain['default_action_id'], [], 'Evidence is incomplete at this priority.'
         accepted = [r for r, result in matches if result is True]
         if len({r['action_id'] for r in accepted}) > 1:
             return domain['default_action_id'], [], 'Conflicting rules require a human decision.'
         if accepted:
+            if diagnostics is not None and accepted[0]['action_id'] in holds:
+                # Only an explicit absence condition that actually matched justifies this reason.
+                date_holds = {}
+                for rule in accepted:
+                    for term in rule['when']['all'] + rule['when']['any']:
+                        key = term['field_id']
+                        if key in dates and term['operator'] == 'exists' and term['value'] is False:
+                            issue = calendar_fields.status(values.get(key))
+                            if issue:
+                                date_holds[key] = issue
+                if date_holds:
+                    diagnostics['dates'] = date_holds
             return accepted[0]['action_id'], [r['rule_id'] for r in accepted], 'Approved conditions match.'
     return domain['default_action_id'], [], 'No approved condition permits completion.'
 

@@ -1,45 +1,40 @@
 # Judgment Transfer for Lenovo ThinkEdge SE100
 
-[日本語](README_ja.md) · [Architecture](ARCHITECTURE.md) · [Installation](README-SE100-Application-EN.md) · [Operator guide](README-SE100-Workspace-EN.md) · [Verification](VERIFICATION.md) · [Developer Q&A (Japanese)](FAQ_ja.md)
+**SOLIFAN**　·　[日本語](README_ja.md)　·　[Walkthrough](README-SE100-Workspace-EN.md)　·　[Architecture](ARCHITECTURE.md)　·　[Verification](VERIFICATION.md)
 
-**`1.0.98-se100.40` · SOLIFAN · Ubuntu Server 24.04 LTS (x86-64) · Python 3.12**
+**Which parts of a workflow can a team automate, and where does it still need a person’s judgment?**
 
-A travel policy says that a hotel receipt is usually addressed to the company. Under what conditions may Finance accept one addressed to the employee? With Judgment Transfer (JT), a reviewer checks the originals and explains the missing condition. An approver authorizes a version. Applying the original and revised conditions to the same cases shows which decisions change and why.
+Judgment Transfer helps teams turn staff expertise into documented business requirements. It reads procedures and case files on the SE100, identifies relevant passages and asks staff about missing details. Staff can explain how they handle exceptions by typing or speaking. A responsible reviewer approves the resulting criteria.
 
-## What changed after approval?
+The team can then run **the same cases before and after the explanation**. Each result links back to the supporting documents and the version of the criteria used.
 
-Open the four-claim travel expense demo from the Japanese home page. Two receipts are both for ¥18,600 and both name the employee. Rei's folio confirms the employee payment. Ei's still needs a payment statement. Once the designated approver accepts the expense reviewer's clarification, only Rei's claim moves to manager review. The demo can also recheck Ei's claim with the additional statement.
+## Two hotel statements, both paid in full
 
-![SE100 .40 compares two hotel folios with the same total and different employee-payment evidence](screenshots/domestic-payment-comparison-ja.png)
+Two employees claim ¥18,600 each. The hotel has received its money in both cases. What the reviewer needs to establish is how much each employee paid personally.
 
-OpenVINO reads the employee card payment amount and settlement status on both folios. JT verifies those values against the originals, applies the procedure and displays the matching policy line. The workspace explanation field and Ask JT accept Japanese and English dictation. The SE100 transcribes each recording and displays the editable text. [Example materials](app/fixtures/domestic_expense/) · [Help and dictation](README-SE100-Workspace-EN.md#help-and-dictation) · [Verification](VERIFICATION.md)
+The reviewer explains that a receipt in the employee’s name is acceptable when the guest and dates match the approved trip and the employee’s completed payment matches the claim. Applying those criteria changes just one of the four cases.
 
-### Saved comparison
+| Claim | Evidence | Original procedure | After approval of the criteria |
+| --- | --- | --- | --- |
+| Terumi In · ¥16,400 | Company receipt and proof of personal payment | Send to manager | Send to manager |
+| Noboru Rei · ¥18,600 | Personal receipt with a completed card payment in Rei’s name | Refer the receipt to the expense team | **Send to manager** |
+| Ai Ei · ¥18,600 | Statement omits the payer and personal payment amount | Request payment details | Request payment details |
+| Eiji Shinku · ¥21,600 | Claim includes a company prepayment | Request a correction | Request a correction |
 
-In the saved expense example, Sam is the only claimant whose document check moves from on hold to complete. The approved clarification specifies how to verify an employee-addressed receipt, including the guest, dates and employee payment. The expense then goes to the manager for approval.
+The manager decides whether to approve reimbursement.
 
-![Four claims compared before and after approval; only Sam’s document check changes](screenshots/approved-comparison-en.jpg)
+[Four-claim walkthrough in Japanese (PDF)](app/web/demo/jp-travel-stage-guide.pdf) · [Source documents and reviewer’s explanation](app/fixtures/domestic_expense/demo.json)
 
-The workspace can answer why Sam’s claim was held and how much he claimed, with evidence from the saved comparison. On the physical SE100, the service returned those answers in **94 ms and 91 ms**, respectively, in one observation per question using the Japanese wording. In a separate stand-alone CPU inference test on the same SE100, generating a one-sentence answer about a policy took 16.5 seconds. [Measurement method and results](VERIFICATION.md#physical-device)
+## A first-month invoice
 
-## Review a new case against its originals
+A [service agreement](app/fixtures/demo_materials/contract.pdf) runs from November 16 through April 30. It specifies a monthly fee of ¥90,000 before tax and prorates the first month. The [November invoice](app/fixtures/demo_materials/november_invoice.pdf) is for ¥45,000 before tax.
 
-In the meeting-room key return example, one document records zero minutes to acknowledgement and a second records eight. JT shows both originals for the reviewer to reconcile. The working case name and entered values are saved on the SE100 and can be reopened in the same browser. A case accepts up to ten originals. [Operator guide](README-SE100-Workspace-EN.md)
+The reviewer explains that the calculation uses calendar days, counts both endpoints and rounds down to whole yen. Fifteen days out of thirty account for the invoiced amount. The agreement also requires delivery before invoicing. **The team can reuse the calculation rule. It still needs evidence of delivery for each invoice.**
 
-![A resumed key-return case shows its saved entries and references for the conflicting elapsed times of zero and eight minutes](screenshots/case-review-resumed-en.jpg)
+## How the SE100 processes a case
 
-The saved expense comparison and key-return screenshots show the released `.20` application in a development browser. The expense comparison was originally saved on the Google Cloud edition. The key-return originals were uploaded to the SE100 edition.
+OpenVINO GenAI runs Qwen2.5-7B-Instruct INT4 on the SE100 CPU to select passages, extract facts and propose criteria. Judgment Transfer checks the references against the originals and builds questions for staff. Once a reviewer approves the criteria, a rule engine evaluates the confirmed facts without calling the language model. The SE100 stores the documents, approvals and case history on the organization’s network.
 
-## What runs on the SE100?
+[Application source](app/) · [Verification code](acceptance-54/) · [Discuss your workflow with SOLIFAN](README-SE100-Application-EN.md)
 
-| Stage | Implementation and output |
-| --- | --- |
-| Read the material | JT extracts text from plain text and PDF files, uses OCR for images and recorded screens, and uses Whisper for speech. OpenVINO GenAI runs Qwen2.5-7B-Instruct INT4 on the CPU to propose items for review from the source passages. |
-| Approve and apply conditions | A reviewer checks the facts against the originals. The approver authorizes the decision conditions. The shared rule engine applies the approved version to confirmed case facts and records the next action or a hold. |
-| Inspect the result | Originals, approval history and the versions used for each decision stay on the SE100. A Windows browser connects over an SSH tunnel on the local network. |
-
-The tested SE100 had an **Intel Core Ultra 5 225H and 32 GB of installed memory**. Inference ran on the CPU. Once models and dependencies are provisioned, the workspace can operate with the SE100 and a browser on the same local network. [Architecture and supported inputs](ARCHITECTURE.md) · [Application source](app/)
-
-## Set up the SE100
-
-Follow the steps for a fresh installation or an update from `.39`. The installation guide covers the model and package downloads, starting the service and connecting from Windows. [Installation guide](README-SE100-Application-EN.md) · [Operator guide](README-SE100-Workspace-EN.md) · [Verification procedure and results](VERIFICATION.md)
+SE100 edition `1.0.98-se100.54`

@@ -30,7 +30,7 @@ window.JTLanguage = (() => {
     try { target = new URL(raw, document.baseURI); } catch (_) { return; }
     if (target.origin !== location.origin || !/^https?:$/.test(target.protocol)) return;
     // PDFs, original files, and API/download links retain their source URLs.
-    if (!['/', '/review', '/review/'].includes(target.pathname) &&
+    if (!['/', '/review', '/review/', '/demo/domestic-expense', '/demo/domestic-expense/'].includes(target.pathname) &&
         !/^\/help\/(?:[a-z-]+(?:\/[a-z-]+)?)?$/.test(target.pathname) &&
         !/^\/assets\/(?:index\.html|(?:review|demo|experience|handoff|approval)\/index\.html)$/.test(target.pathname)) return;
     if (target.searchParams.get('lang') === current) return;

@@ -1,6 +1,6 @@
 {
   "Cedarline Services | Accommodation reimbursement precheck | Initial procedure, receipt revision 139": "Cedarline Services｜宿泊費精算の書類確認｜当初の手順（領収書検証・第139版）",
-  "Fictional company policy for a six-case demonstration. This is not tax or legal guidance.": "架空の経費申請6件に使う社内手順です。税務や法務の指針ではありません。",
+  "Fictional company policy for a six-case demonstration. This is not tax or legal guidance.": "経費申請6件に使う社内手順です。税務や法務の指針ではありません。",
   "Scope: check the submitted claim and hotel payment evidence before a manager's business approval.": "上長が経費を承認する前に、申請内容とホテルの支払いを裏付ける書類を確認します。",
   "Only update the isolated review status. Never approve expenditure, send a message or execute payment.": "検証用の書類確認ステータスだけを更新します。経費の承認、連絡の送信、支払いの実行は行いません。",
   "Use the approved stay dates recorded on the claim form. If either hotel stay date differs, hold for a manager's decision on the changed stay; matching amounts do not resolve this exception.": "申請書に記録された承認済みの宿泊日程を使います。領収書の宿泊開始日または終了日が承認済みの日程と異なる場合は保留し、変更を認めるか上長に判断を依頼します。金額が一致していても、日程の例外は解消されません。",
@@ -12,7 +12,7 @@
   "If a required value, payer allocation or payment status is missing, hold and request the specific missing evidence. Do not subtract a company payment from a total, reverse-calculate from the claim, or infer who paid.": "必須項目、支払者ごとの負担額、または支払状況が分からない場合は保留し、不足している情報を確認できる資料を依頼します。合計額から会社負担額を差し引いたり、申請額から逆算したり、誰が支払ったかを推測したりしないでください。",
   "Changed-trip necessity and exceptions to the approved stay remain a manager's business decision. A task-owner clarification of document checks does not grant that approval.": "変更後の出張が必要か、承認済みの宿泊日程の例外を認めるかは、上長が判断します。経費担当者が書類確認の条件を補足しても、日程変更を承認したことにはなりません。",
   "READY_FOR_BUSINESS_APPROVAL means only that this documentary precheck is complete. RETURNED_FOR_CORRECTION and HELD are isolated simulation states, not communications or payment instructions.": "「上長の承認へ」は、書類確認が完了したことだけを示します。「修正のため差し戻し」と「保留」は検証用の状態です。実際の連絡や支払いを指示するものではありません。",
-  "Currency: USD. All amounts in this fictional workflow are US dollars; no currency conversion is performed.": "金額はすべて米ドルです。この架空の業務では通貨換算を行いません。",
+  "Currency: USD. All amounts in this fictional workflow are US dollars; no currency conversion is performed.": "金額はすべて米ドルです。通貨換算は行いません。",
   "A receipt addressed to the employee rather than Cedarline Services is acceptable under this company policy when its addressee and named guest both match the claimant, the employee-paid amount is explicitly stated, that employee payment is marked PAID, and both stay dates match the approved dates.": "Cedarline Servicesではなく従業員本人宛ての領収書でも、宛名と宿泊者名がどちらも申請者と一致し、本人負担額とその支払済みの記載があり、宿泊開始日と終了日が承認済みの日程と一致する場合は、社内手順上の根拠書類として受け付けます。",
   "Once this receipt-acceptance condition is approved, apply the existing payment checks: compare the claimed amount directly with the stated employee-paid amount, not the total lodging charge. A known mismatch is returned for correction.": "この受け付け条件を承認した後は、従来の金額確認を行います。申請額は、宿泊費の総額ではなく、明記された本人負担額と直接照合してください。不一致が確認できた場合は修正のため差し戻します。",
   "The company prepayment is not reimbursed to the employee. Its presence does not replace evidence of the employee's own payment.": "会社の前払額は従業員への精算対象に含めません。会社の前払いは、従業員本人の支払いを裏付ける資料の代わりにはなりません。",

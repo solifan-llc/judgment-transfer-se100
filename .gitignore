@@ -7,3 +7,13 @@ app/web/se100-jp-travel*-acceptance.json
 .venv/
 __pycache__/
 *.pyc
+provision/
+PROVISION.sha256
+.env
+.env.*
+*.log
+.jt-*/
+*.key
+*.pem
+*.zip
+*.gpg

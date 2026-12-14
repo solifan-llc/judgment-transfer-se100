@@ -387,7 +387,7 @@ class LiveAdapter:
         location_mode = payload.get('source_reference_mode') == 'locations'
         if location_mode:
             from adapters.source_locations import SourceLocations
-            catalog = SourceLocations(sources, self.blobs)
+            catalog = SourceLocations(sources, self.blobs, layout_pdf=payload.get('pdf_reading_order') == 'layout')
         for source in sources:
             metadata = {k: source[k] for k in ('source_id', 'version_hash', 'mime', 'name')}
             metadata.update({k: source[k] for k in ('pages', 'duration', 'lines') if k in source})

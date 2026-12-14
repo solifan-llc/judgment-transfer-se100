@@ -8,6 +8,7 @@ from flask import g, jsonify, render_template
 
 from domestic_statement import register_statement
 from approved_execution import PROTOCOL, decision_from_approved, validate_approved
+from core import calendar_fields
 from core.models import JTError, digest, validate_domain
 from service import now
 
@@ -62,7 +63,10 @@ def make_domain(pack, supplemented):
     matched_payment = [condition(payer[0], 'eq', rhs='claimant_name'), condition(payer[2], 'eq', value='PAID')]
     matched_amount = condition(payer[1], 'eq', rhs='claimed_amount_jpy')
     ready = matched_stay + matched_payment + [matched_amount]
+    dates = [field for pair in identity_dates[1:] for field in pair]
     rules = [
+        rule('stay_date_unverified', 5, '出張承認票と宿泊精算明細の日付を原本で確認してください。', 'hold_identity',
+             [condition(field, 'exists', value=False) for field in dates], sop(3), any_of=True),
         rule('stay_identity', 10, '宿泊者または宿泊日程が承認票と一致しません。', 'hold_identity',
              [condition(a, 'ne', rhs=b) for a, b in identity_dates], sop(3), any_of=True),
         rule('payer_unknown', 20, '明細で確認できない本人決済情報があります。名義・本人支払額・決済完了の記録が必要です。',
@@ -117,7 +121,7 @@ def as_citation(ref):
 
 
 def assess(domain, item, claim_yen=None, edited_document=None):
-    facts = {field: item['facts'][field] for field in FIELD_LABELS}
+    facts = {field: item['facts'].get(field) for field in FIELD_LABELS}
     if claim_yen is not None:
         facts['claimed_amount_jpy'] = claim_yen
     result = decision_from_approved(domain, {'case_id': item['id'], 'facts': facts}, {'status': 'NEW'})
@@ -128,16 +132,32 @@ def assess(domain, item, claim_yen=None, edited_document=None):
         for term in rule['when']['all'] + rule['when']['any']:
             fields.extend([term['field_id'], term.get('rhs_field_id')])
     docs = {doc['id']: doc for doc in item['documents']}
-    case_refs = []
+    reason = ' '.join(rule['statement'] for rule in matched_rules) or '経費担当者に原本の確認を依頼します。'
+    date_hold = 'stay_date_unverified' in result['rule_ids']
+    if date_hold:
+        fields = [f for f in result['missing_fields'] if f in fields]
+        label = '宿泊日程を確認'
+    details, case_refs = [], []
     for field in dict.fromkeys(filter(None, fields)):
-        document_id, line = item['fact_refs'][field]
-        if field == 'claimed_amount_jpy' and edited_document:
-            doc, line = edited_document, 1
-        else:
+        location = item['fact_refs'].get(field)
+        doc = None
+        if location:
+            document_id, line = location
             doc = docs[document_id]
-        case_refs.append({'document_id': doc['id'], 'line': line, 'quote': doc['lines'][line - 1]})
+            if field == 'claimed_amount_jpy' and edited_document:
+                doc, line = edited_document, 1
+            case_refs.append({'document_id': doc['id'], 'line': line, 'quote': doc['lines'][line - 1]})
+        if date_hold:
+            issue = calendar_fields.status(facts[field])
+            text = {'missing': '記載なし', 'undetermined': '未確定', 'invalid': '無効または形式不明'}[issue]
+            details.append((doc['title'] + 'の' if doc else '') + FIELD_LABELS[field] + '（' + text + '）')
+    if date_hold:
+        reason = '、'.join(details) + '。原本の日付を確認してください。'
+    # The approval reminder is shown once, separately from the document check.
+    if result['rule_ids'] == ['address_company']:
+        reason = '会社宛ての領収書で、宿泊者・日程・本人決済額を照合できました。'
     return {'action_id': result['action_id'], 'label': label, 'recipient': recipient, 'rule_ids': result['rule_ids'],
-            'reason': ' '.join(rule['statement'] for rule in matched_rules) or '経費担当者に原本の確認を依頼します。',
+            'reason': reason,
             'refs': [as_citation(ref) for ref in result['source_refs']], 'case_refs': case_refs}
 
 

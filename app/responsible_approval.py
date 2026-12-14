@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from config import secret
 from core.models import JTError, digest
 from history import actor
+from review_materials import same_source_snapshot, source_signatures
 from service import ident, now
+from storage.repository import read_original
 
 PROCESS = 'review_then_approve'
 KINDS = {'workflow': 'workflow_approval', 'teaching': 'teaching_approval', 'reuse': 'workflow_reuse'}
@@ -74,6 +76,12 @@ def issue(service, wid, body, ctx):
         raise JTError('INVALID_INPUT', 'Select a proposal to review.')
     reviewer = actor(body)
     approver = actor({'reviewer_name': body.get('approver_name')})['reviewer_name']
+    org_scope = None
+    if ctx.get('account'):
+        from organization_access import approval_scope
+        if reviewer['reviewer_name'] != ctx['display']:
+            raise JTError('ACCOUNT_NAME', '登録された担当者名を入力してください。 / Enter your registered name.',403)
+        org_scope = approval_scope(service.repo, ws, ctx, approver)
     domain = fixed_proposal(service, ws, kind, target)
     if kind == 'workflow':
         from baseline_recovery import materials_match
@@ -81,14 +89,24 @@ def issue(service, wid, body, ctx):
         if not materials_match(ws, domain, draft.get('repair_baseline_run_id')):
             raise conflict()
     proposal_hash = digest(domain)
+    originals = [service.source(wid, sid) for sid in domain['source_hashes']]
+    if {source['source_id']: source['version_hash'] for source in originals} != domain['source_hashes']:
+        raise conflict()
+    for source in originals:
+        read_original(service.blobs, source)
+    signatures = source_signatures(originals)
     rid = ident('approval', ctx, wid)
     wk, rk = ('workspaces', wid), ('approval_requests', rid)
     keys = {('sources', wid+'-'+sid): h for sid, h in domain['source_hashes'].items()}
-    signature = digest([kind, target, base, proposal_hash, reviewer, approver])
+    signature = digest([kind, target, base, proposal_hash, signatures, reviewer, approver])
     form = {'request_id': rid, 'workspace_id': wid, 'kind': kind, 'target': target, 'base_version': base,
             'reviewed_at': now(), 'reviewer_name': reviewer['reviewer_name'], 'review_note': reviewer['memo'],
             'approver_name': approver, 'proposal_hash': proposal_hash, 'signature': signature, 'source_ids':list(ws['source_ids']),
+            'source_signatures': signatures,
             'expires': int(time.time()) + 86400}
+    if org_scope:
+        form['organization'] = org_scope
+        signature = form['signature'] = digest([signature,org_scope])
     target_key=('teachings',target) if kind=='teaching' else None
     def save(values):
         w = values[wk]
@@ -103,7 +121,7 @@ def issue(service, wid, body, ctx):
             return prior
         if w['source_ids'] != ws['source_ids'] or w['version'] != base or w['frozen'] or (kind == 'workflow' and w.get('draft_id') != target):
             raise conflict()
-        if any(not values[k] or values[k]['version_hash'] != h for k,h in keys.items()):
+        if not same_source_snapshot((values[k] for k in keys), signatures):
             raise conflict()
         if w.get('approval_request_count', 0) >= 100:
             raise JTError('INPUT_TOO_LARGE', 'This workspace has reached its limit of 100 approval requests.', 413)
@@ -128,6 +146,9 @@ def open_request(service, body):
         raise JTError('EXPIRED','This approval link expired. Ask the task owner for a new one.', 410)
     ws = service.repo.get('workspaces', request['workspace_id'])
     if not ws: raise deny
+    if getattr(service.repo,'managed',False):
+        from organization_access import check_approval
+        check_approval(service.repo, ws, request)
     return request, ws
 
 
@@ -140,6 +161,12 @@ def proposal(service, r, ws):
     saved = {sid: service.source(ws['workspace_id'],sid) for sid in domain['source_hashes']}
     if any(saved[sid]['version_hash'] != h for sid,h in domain['source_hashes'].items()):
         raise conflict()
+    signatures = r.get('source_signatures')
+    if ((service.adapter.mode == 'LOCAL_OV' and signatures is None)
+            or (signatures is not None and not same_source_snapshot(saved.values(), signatures))):
+        raise conflict()
+    for source in saved.values():
+        read_original(service.blobs, source)
     return domain, saved
 
 
@@ -168,19 +195,34 @@ def finish(service, body, ctx):
                  'signing_session':ctx['owner'], 'approval_review':r}
     kind = r['kind']
     record_id = ident('record', delegated, KINDS[kind])
-    prior = service.repo.get('history',record_id)
-    if prior:
-        return {'record_id':record_id,'version':r['base_version']+1,'approved_at':prior['recorded_at']}
-    proposal(service, r, ws)
-    b = {**person, 'workspace_id':ws['workspace_id'], 'base_version':r['base_version']}
-    if kind == 'workflow':
-        service.approve_domain({**b,'draft_id':r['target']}, delegated)
-    elif kind == 'teaching':
-        service.approve_teaching(r['target'],b,delegated)
-    else:
-        service.rollback({**b,'target_version':r['target']},delegated)
-    record = service.repo.get('history',record_id)
-    return {'record_id':record_id,'version':r['base_version']+1,'approved_at':record['recorded_at']}
+
+    def receipt():
+        record = service.repo.get('history', record_id)
+        if record is not None:
+            from history import verify_record
+            verify_record(record_id, record)
+            return {'record_id':record_id, 'version':r['base_version']+1, 'approved_at':record['recorded_at']}
+
+    if prior := receipt():
+        return prior
+    try:
+        proposal(service, r, ws)
+        b = {**person, 'workspace_id':ws['workspace_id'], 'base_version':r['base_version']}
+        if kind == 'workflow':
+            service.approve_domain({**b,'draft_id':r['target']}, delegated)
+        elif kind == 'teaching':
+            service.approve_teaching(r['target'],b,delegated)
+        else:
+            service.rollback({**b,'target_version':r['target']},delegated)
+    except JTError as error:
+        # A concurrent confirmation can commit this exact record while this
+        # request checks the proposal. A conflicting proposal has no such receipt.
+        if error.code in ('STALE', 'VERSION_CONFLICT') and (prior := receipt()):
+            return prior
+        raise
+    if recorded := receipt():
+        return recorded
+    raise JTError('NOT_FOUND', 'The saved approval receipt is unavailable.', 404)
 
 
 def register(app, service, body, g, jsonify):

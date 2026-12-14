@@ -8,6 +8,7 @@ from PIL import Image
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 from core.models import JTError, digest
+from storage.repository import read_original
 
 LIMITS = {'.txt': (1*1024**2, 'text/plain'), '.pdf': (5*1024**2, 'application/pdf'), '.png': (2*1024**2, 'image/png'), '.jpg': (2*1024**2, 'image/jpeg'), '.jpeg': (2*1024**2, 'image/jpeg'), '.mp4': (10*1024**2, 'video/mp4')}
 
@@ -68,42 +69,30 @@ def inspect_file(name, data, declared_mime=None, *, pdf_pages=10):
     return metadata, text
 
 def text_for(source, blobs):
-    if source['mime'] == 'text/plain': return blobs.get(source['blob_id']).decode('utf-8-sig')
+    if source['mime'] == 'text/plain': return read_original(blobs, source).decode('utf-8-sig')
     if source['mime'] == 'application/pdf':
-        return '\n'.join(f'[page:{i+1}]\n' + (p.extract_text() or '') for i, p in enumerate(PdfReader(io.BytesIO(blobs.get(source['blob_id']))).pages))
+        return '\n'.join(f'[page:{i+1}]\n' + (p.extract_text() or '') for i, p in enumerate(PdfReader(io.BytesIO(read_original(blobs, source))).pages))
     return ''
 
 def validate_ref(reference, source, blobs):
     if not source or source['version_hash'] != reference['version_hash']:
         raise JTError('INVALID_INPUT', 'Unknown evidence or stale source hash.')
     locator, quote = reference['locator'], reference['quote']
-    if source.get('local_media') and quote:
+    mime = source['mime']
+    if not isinstance(locator, str) or not isinstance(quote, str):
+        raise JTError('INVALID_INPUT', 'Evidence location or quotation is invalid.')
+    if mime in ('text/plain', 'application/pdf') or (source.get('local_media') and quote):
         from adapters.source_locations import SourceLocations
-        excerpt = SourceLocations([source], blobs).excerpt(source, locator)
+
+        excerpt = SourceLocations([source], blobs).excerpt(source, locator) if quote.strip() else None
         if excerpt is None or quote not in excerpt:
-            raise JTError('INVALID_INPUT', 'Evidence location or quotation is invalid.')
+            raise JTError('INVALID_INPUT', 'A text citation needs an exact quotation from its recorded source.')
         return
-    if '#' in locator:
-        from adapters.source_locations import PART, SourceLocations
-        excerpt = SourceLocations([source], blobs).excerpt(source, locator) if PART.fullmatch(locator) else None
-        if excerpt is None or quote not in excerpt:
-            raise JTError('INVALID_INPUT', 'Evidence location or quotation is invalid.')
-        return
-    text = text_for(source, blobs)
-    if source.get('human'):
-        valid = locator == 'human:1'
-    elif source['mime'] == 'text/plain':
-        match = re.fullmatch(r'line:(\d+)(?:-(\d+))?', locator)
-        valid = bool(match) and 1 <= int(match[1]) <= int(match[2] or match[1]) <= source['lines']
-        if valid: text = '\n'.join(text.splitlines()[int(match[1])-1:int(match[2] or match[1])])
-    elif source['mime'] == 'application/pdf':
-        match = re.fullmatch(r'page:(\d+)', locator)
-        valid = bool(match) and 1 <= int(match[1]) <= source['pages']
-        if valid: text = PdfReader(io.BytesIO(blobs.get(source['blob_id']))).pages[int(match[1])-1].extract_text() or ''
-    elif source['mime'].startswith('image/'):
-        valid = locator == 'image:1' and quote == ''
+    if mime.startswith('image/'):
+        valid = locator == 'image:1' and not quote
     else:
         match = re.fullmatch(r'seconds:(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)', locator)
-        valid = bool(match) and 0 <= float(match[1]) < float(match[2]) <= source['duration'] and quote == ''
-    if not valid or quote and quote not in text:
+        valid = bool(match) and 0 <= float(match[1]) < float(match[2]) <= source['duration'] and not quote
+    if not valid:
         raise JTError('INVALID_INPUT', 'Evidence location or quotation is invalid.')
+    read_original(blobs, source)

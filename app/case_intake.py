@@ -201,13 +201,14 @@ def prepare_read_media(service, draft, sources, ctx):
     wid = draft['workspace_id']
     dk = 'case_drafts', draft['case_draft_id']
     unreadable = []
+    from storage.repository import read_original
     for source in sources:
         if (service.adapter.mode != 'LOCAL_OV' or source['mime'] in ('text/plain', 'application/pdf')
                 or source.get('local_media')):
             continue
         try:
             service.prepare_source_media(wid, source['source_id'], source['blob_id'], source,
-                                         service.blobs.get(source['blob_id']))
+                                         read_original(service.blobs, source))
         except JTError as error:
             if error.code not in ('EDGE_MEDIA_UNAVAILABLE', 'EDGE_MEDIA_UNREADABLE'):
                 raise
@@ -347,10 +348,11 @@ def confirm_case(service, body, ctx):
     wk, dk, ck, ek = ('workspaces', wid), ('case_drafts', draft['case_draft_id']), ('cases', wid+'-'+case['case_id']), ('case_evidence', wid+'-'+case['case_id'])
     source_keys = [('sources', wid+'-'+sid) for sid in draft['source_ids']]
     from history import prepared
+    originals = [service.source(wid, sid) for sid in draft['source_ids']]
     hk, record, fix = prepared(service, ws, ctx, body, 'case_confirmation',
         {'case': case, 'input_fields': domain['input_fields'], 'observations': draft['observations'], 'trace_id': draft['trace_id'],
          **{key: draft[key] for key in ('read_failure','read_recovery','unreadable_sources') if key in draft}},
-        [service.source(wid, sid) for sid in draft['source_ids']])
+        originals)
     evidence.update(reviewer_name=record['reviewer_name'], memo=record['memo'], recorded_at=record['recorded_at'], record_id=record['record_id'])
     def commit(values):
         w = values[wk]; editable(w)

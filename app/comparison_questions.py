@@ -104,6 +104,23 @@ def document_citation(filename, version_hash, locator, original, name):
             'quote':original, 'href':'/assets/samples/receipts/'+quote(filename,safe='')+'#page='+locator.split(':',1)[1]}
 
 
+# Do not substitute a display copy for an original in a saved run. Only the
+# published training cards reference these separately verified PDF editions.
+DISPLAY_PDF_HASHES = {
+    "00183e5b2f2937f7899ffb17e210d1a45759806feb4dc26836d41a34c3a50dfe": "c326330ab94fbdefac9e8b4b4282cc5de7c4e43d197c8b1f596d90fbe7df5bd2",
+    "3361f8d795701c83ad6265ff22e54b2e777dedb6a8691e7c2c3c3fe3d4ea201c": "4d53c9677e476c882180eafdfec8925c85443c9fdd3ece934c112da2a4cf3960",
+    "e14b2e2b11ee6e692608afc6e7cb42adbff6e99789c3715258bf1ec49e014a84": "63560bbee6c2c90814a5fdcb2c70d64d36b0deebb0754bde2348886c0b7b9400",
+    "0ada1b1772c56688ba3ef2ea3c1a7db89008a1cc4babf4c0e66d0b39a1c59742": "4794f975f5f5345e89f1705504af1a1178dce34b5dbb2b9ec4a39f5caa247318",
+    "8a35191037e7b0e654bde4fdd4a8ea10e0428bd0adb3e0b8f4c61dbae02336c3": "dfa47bc5d038225d8eb26ad64fc0d8f768a0ff7639600b61cce7e2fcbd82e1e2",
+    "01190cd0865aaa82252efeb2f7e16d7a1d3e2a1e67015e5a8ea882811d0b32ed": "cc34ab87d1b933bf58c1c10a570662dbde26556a733ebd17939b47e03388955c",
+    "2faf746db71d2eca97082baaefdbd3e460fbadb38410b6e47e481fe235fdd9a1": "3805eee78481d1672d60fd4eee48d18286eb9244722d57aa735342253b272b00"
+}
+
+
+def published_pdf_hash(previous_hash):
+    return DISPLAY_PDF_HASHES.get(previous_hash, previous_hash)
+
+
 def public_comparison(repo, language, *, on_device=False):
     record=public_record(repo, on_device=on_device)
     items=[c for c in record['cases'] if c['split']=='dev' and c['before'] is not None
@@ -127,6 +144,8 @@ def public_comparison(repo, language, *, on_device=False):
         if replay:
             facts=replay['facts']
             doc=replay['replay']['document']
+            if on_device:
+                doc = {**doc, 'version_hash': published_pdf_hash(doc['version_hash'])}
             name=facts['claimant_name']
             reason=localized(language,
                 f'{name} attached only a hotel booking confirmation. The claim remains on hold until {name} submits the hotel receipt.',
@@ -204,6 +223,8 @@ def public_comparison(repo, language, *, on_device=False):
             sources=[citation(False,7,'context' if on_device else 'matched')]
         has_procedure_reason = bool(sources)
         receipt = public_receipt_documents().get(item['id'])
+        if on_device and receipt:
+            receipt = {**receipt, 'version_hash': published_pdf_hash(receipt['version_hash'])}
         labels = fields
         if (verified or on_device) and receipt and matches_published_pdf(receipt['filename'],receipt['version_hash']):
             addressee = receipt['field_evidence']['receipt_addressee_name']

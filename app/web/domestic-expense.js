@@ -209,7 +209,7 @@
     const common = first.facts.claimed_amount_jpy === second.facts.claimed_amount_jpy;
     const titles = [
       '本人宛ての領収書、どちらを上長に回せますか？',
-      '経費担当者は、何を確かめて上長に回すのか。',
+      '担当者は何を確かめれば、この申請を社内の決裁へ回せるのでしょうか。',
       '同じ申請の次の対応はどう変わったか。'
     ];
     const prompts = [
@@ -263,6 +263,7 @@
       $('step-' + n).hidden = n !== step;
     }
     $('reset-open').hidden = !state.approval && step === 1 && caseId === state.default_case_id;
+    $('approval-reminder').hidden = step === 3;
     document.querySelector('main').dataset.stage = String(step);
     renderStageTitle();
     saveView();
@@ -308,7 +309,7 @@
     const summary = element('div');
     summary.append(element('h3', '書類確認を終えて上長に回せる申請'), counts);
     const body = element('div', null, 'replay-message');
-    body.append(element('strong', statement), element('p', '経費の可否は、引き続き上長が判断します。'));
+    body.append(element('strong', statement), element('p', $('approval-reminder').textContent));
     $('replay-summary').replaceChildren(summary, body);
     const labels = {all: '全員', changed: '判断が変わった人', unchanged: '同じ判断の人'};
     for (const filter of document.querySelectorAll('[data-filter]')) {
