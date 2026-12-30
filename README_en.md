@@ -35,6 +35,12 @@ The reviewer explains that the calculation uses calendar days, counts both endpo
 
 OpenVINO GenAI runs Qwen2.5-7B-Instruct INT4 on the SE100 CPU to select passages, extract facts and propose criteria. Judgment Transfer checks the references against the originals and builds questions for staff. Once a reviewer approves the criteria, a rule engine evaluates the confirmed facts without calling the language model. The SE100 stores the documents, approvals and case history on the organization’s network.
 
+## Choosing a deployment
+
+The Google Cloud and SE100 implementations share the same approach to source-backed criteria, approval and before-and-after comparison. The Google Cloud workspace uses Gemini on Vertex AI to review source material. The SE100 implementation performs source review, approved-rule evaluation and record storage on the SE100 within the organization's network. SOLIFAN works with each organization to determine the deployment and operating conditions appropriate for its workflow and information-handling requirements.
+
+[Google Cloud edition](https://github.com/solidfdn/judgment-transfer) · [Google Cloud development record](https://www.solid-fdn.co.jp/en/readinessops/judgment-transfer-development.html)
+
 [Application source](app/) · [Verification code](acceptance-54/) · [Discuss your workflow with SOLIFAN](README-SE100-Application-EN.md)
 
 SE100 edition `1.0.98-se100.54`

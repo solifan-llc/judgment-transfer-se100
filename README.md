@@ -31,6 +31,12 @@ Lenovo ThinkEdge SE100 のCPU上で、OpenVINO GenAI を使って Qwen2.5-7B-Ins
 | 原文との照合 | Judgment Transfer が引用箇所を原本と照らし合わせ、資料間の不一致や担当者に確認する点を示します。 |
 | 承認後の判定 | ルールエンジンが承認済みの条件を適用します。判定記録から、使った条件の版と原本をたどれます。 |
 
+## Google Cloud版との使い分け
+
+Google Cloud版とSE100版は、手順書と担当者の説明から根拠のある判断条件を整理し、責任者の承認後、同じ案件で補足前後の判断を比較するという共通の設計に基づいています。Google Cloud版では資料の確認にVertex AI上のGeminiを利用します。SE100版では資料の読み取りから承認済み条件の適用、原本・履歴の保存までをSE100内で行います。
+
+[Google Cloud版の公開リポジトリ](https://github.com/solidfdn/judgment-transfer/blob/main/README_ja.md) · [Google Cloud版の開発記録](https://www.solid-fdn.co.jp/readinessops/judgment-transfer-development.html) · [導入のご相談](README-SE100-Application-JA.md)
+
 ## 公開資料
 
 | 目的 | 日本語 | English |

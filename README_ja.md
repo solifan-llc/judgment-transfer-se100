@@ -39,4 +39,10 @@
 
 計算方法は次の案件にも引き継げます。納品の事実は案件ごとに確かめます。この違いを明確にすると、自動化できる作業と、担当者が確認する内容を具体的に決められます。
 
+## 利用環境の選択
+
+Google Cloud版とSE100版の共通の設計は、根拠のある判断条件を担当者と責任者が確定し、同じ案件で補足前後の判断を比較できることです。情報の取り扱いに応じた実装や導入条件はソリファンが個別にご案内します。
+
+[Google Cloud版](https://github.com/solidfdn/judgment-transfer/blob/main/README_ja.md) · [Google Cloud版の開発記録](https://www.solid-fdn.co.jp/readinessops/judgment-transfer-development.html)
+
 [開発者向けQ&A](FAQ_ja.md) · [実機での検証](VERIFICATION_ja.md) · [導入のご相談](README-SE100-Application-JA.md)
